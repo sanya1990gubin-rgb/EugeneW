@@ -38,6 +38,19 @@ class BrowserPreferences(context: Context) {
     private val _tutorialCompleted = MutableStateFlow(prefs.getBoolean(KEY_TUTORIAL_COMPLETED, false))
     val tutorialCompleted: StateFlow<Boolean> = _tutorialCompleted.asStateFlow()
 
+    private val _usageSecondsTotal = MutableStateFlow(prefs.getLong(KEY_USAGE_SECONDS_TOTAL, 0L))
+    val usageSecondsTotal: StateFlow<Long> = _usageSecondsTotal.asStateFlow()
+
+    private val _defaultBrowserPromptPending = MutableStateFlow(
+        prefs.getBoolean(KEY_DEFAULT_BROWSER_PROMPT_PENDING, false),
+    )
+    val defaultBrowserPromptPending: StateFlow<Boolean> = _defaultBrowserPromptPending.asStateFlow()
+
+    private val _defaultBrowserPromptDismissed = MutableStateFlow(
+        prefs.getBoolean(KEY_DEFAULT_BROWSER_PROMPT_DISMISSED, false),
+    )
+    val defaultBrowserPromptDismissed: StateFlow<Boolean> = _defaultBrowserPromptDismissed.asStateFlow()
+
     private fun loadSettings(): BrowserSettings = BrowserSettings(
         javaScriptEnabled = prefs.getBoolean(KEY_JS_ENABLED, true),
         saveHistory = prefs.getBoolean(KEY_SAVE_HISTORY, true),
@@ -106,6 +119,24 @@ class BrowserPreferences(context: Context) {
     fun setTutorialCompleted(completed: Boolean) {
         _tutorialCompleted.value = completed
         prefs.edit().putBoolean(KEY_TUTORIAL_COMPLETED, completed).apply()
+    }
+
+    fun setUsageSecondsTotal(seconds: Long, flushToDisk: Boolean = true) {
+        val safe = seconds.coerceAtLeast(0L)
+        _usageSecondsTotal.value = safe
+        if (flushToDisk) {
+            prefs.edit().putLong(KEY_USAGE_SECONDS_TOTAL, safe).apply()
+        }
+    }
+
+    fun setDefaultBrowserPromptPending(pending: Boolean) {
+        _defaultBrowserPromptPending.value = pending
+        prefs.edit().putBoolean(KEY_DEFAULT_BROWSER_PROMPT_PENDING, pending).apply()
+    }
+
+    fun setDefaultBrowserPromptDismissed(dismissed: Boolean) {
+        _defaultBrowserPromptDismissed.value = dismissed
+        prefs.edit().putBoolean(KEY_DEFAULT_BROWSER_PROMPT_DISMISSED, dismissed).apply()
     }
 
     fun saveTabsSession(tabs: List<BrowserTab>, activeTabId: String) {
@@ -214,5 +245,8 @@ class BrowserPreferences(context: Context) {
         const val KEY_SAVED_TABS_JSON = "saved_tabs_json"
         const val KEY_LAST_ACTIVE_TAB_ID = "last_active_tab_id"
         const val KEY_TUTORIAL_COMPLETED = "tutorial_completed"
+        const val KEY_USAGE_SECONDS_TOTAL = "usage_seconds_total"
+        const val KEY_DEFAULT_BROWSER_PROMPT_PENDING = "default_browser_prompt_pending"
+        const val KEY_DEFAULT_BROWSER_PROMPT_DISMISSED = "default_browser_prompt_dismissed"
     }
 }

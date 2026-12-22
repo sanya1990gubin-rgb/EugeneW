@@ -3,8 +3,12 @@ package com.example
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -50,7 +54,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurHost
 import com.example.core.blur.NaturalBlurSurface
@@ -67,10 +75,13 @@ import com.example.features.dock.MorphingDock
 import com.example.features.effects.FavoriteFlyEvent
 import com.example.features.effects.FavoriteWaveFlyOverlay
 import com.example.features.home.InteractiveLogoCanvas
+import com.example.features.settings.DefaultBrowserHelper
+import com.example.features.settings.DefaultBrowserPromptDialog
 import com.example.features.settings.SettingsPullMorphOverlay
 import com.example.features.tabs.TabsPullMorphOverlay
 import com.example.features.tutorial.InteractiveTutorialOverlay
 import com.example.ui.theme.EwShapes
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -121,14 +132,46 @@ fun BrowserApp(
     // Прогресс вытягивания кнопки НЕДАВНИХ вкладок
     val tabsPullProgress = remember { Animatable(0f) }
     var tabsButtonCenterInRoot by remember { mutableStateOf(Offset.Zero) }
+    var openingTabsTabId by remember { mutableStateOf<String?>(null) }
+    val openingTabsProgress = remember { Animatable(0f) }
 
     // Прогресс вытягивания кнопки ЗАКРЕПЛЁННЫХ вкладок
     val pinnedPullProgress = remember { Animatable(0f) }
     var pinnedButtonCenterInRoot by remember { mutableStateOf(Offset.Zero) }
+    var openingPinnedTabId by remember { mutableStateOf<String?>(null) }
+    val openingPinnedProgress = remember { Animatable(0f) }
 
     // Прогресс вытягивания кнопки НАСТРОЕК
     val settingsPullProgress = remember { Animatable(0f) }
     var settingsButtonCenterInRoot by remember { mutableStateOf(Offset.Zero) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val defaultBrowserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.checkDefaultBrowserStatus(DefaultBrowserHelper.isDefaultBrowser(context))
+    }
+
+    // Учёт активного времени в приложении (1 раз в секунду, только на переднем плане)
+    LaunchedEffect(lifecycleOwner, context) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            viewModel.checkDefaultBrowserStatus(DefaultBrowserHelper.isDefaultBrowser(context))
+            while (true) {
+                delay(1000L)
+                viewModel.recordForegroundSecond(DefaultBrowserHelper.isDefaultBrowser(context))
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.checkDefaultBrowserStatus(DefaultBrowserHelper.isDefaultBrowser(context))
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Границы кнопок главного экрана для прожектора туториала
     var plusButtonBounds by remember { mutableStateOf(Rect.Zero) }
@@ -294,6 +337,8 @@ fun BrowserApp(
         }
     }
 
+    val showDefaultBrowserPrompt = state.defaultBrowserPromptPending && state.tutorialStep == null
+
     val maxPullBlur = maxOf(
         tabsPullProgress.value,
         pinnedPullProgress.value,
@@ -302,10 +347,11 @@ fun BrowserApp(
     val showMorphingUrlPill = isSiteSearchMorphActive && compactUrlPillBounds != Rect.Zero
 
     NaturalBlurHost(
-        isOverlayActive = state.isAnyOverlayOpen,
+        isOverlayActive = state.isAnyOverlayOpen || showDefaultBrowserPrompt,
         externalBlurProgress = maxPullBlur,
         blurEnabled = !state.settings.lowEndDeviceMode,
         onDismissOverlay = {
+            if (showDefaultBrowserPrompt) return@NaturalBlurHost
             viewModel.dismissOverlays()
             scope.launch { tabsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
             scope.launch { pinnedPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
@@ -348,11 +394,25 @@ fun BrowserApp(
                 isPinnedMode = false,
                 immersiveCardsEnabled = state.settings.immersiveCardsEnabled,
                 hapticsEnabled = state.settings.hapticsEnabled,
+                openingTabId = openingTabsTabId,
+                openingProgress = openingTabsProgress.value,
                 onDragDelta = handleTabsDragDelta,
                 onDragEnd = handleTabsDragEnd,
                 onSelectTab = { tabId ->
-                    viewModel.selectTab(tabId)
-                    scope.launch { tabsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
+                    if (openingTabsTabId != null) return@TabsPullMorphOverlay
+                    openingTabsTabId = tabId
+                    viewModel.selectTab(tabId, dismiss = false)
+                    scope.launch {
+                        openingTabsProgress.snapTo(0f)
+                        openingTabsProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                        )
+                        viewModel.dismissOverlays()
+                        tabsPullProgress.snapTo(0f)
+                        openingTabsTabId = null
+                        openingTabsProgress.snapTo(0f)
+                    }
                 },
                 onTogglePinTab = viewModel::togglePinTab,
                 onCloseTab = viewModel::closeTab,
@@ -376,11 +436,25 @@ fun BrowserApp(
                 isPinnedMode = true,
                 immersiveCardsEnabled = state.settings.immersiveCardsEnabled,
                 hapticsEnabled = state.settings.hapticsEnabled,
+                openingTabId = openingPinnedTabId,
+                openingProgress = openingPinnedProgress.value,
                 onDragDelta = handlePinnedDragDelta,
                 onDragEnd = handlePinnedDragEnd,
                 onSelectTab = { tabId ->
-                    viewModel.selectTab(tabId)
-                    scope.launch { pinnedPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
+                    if (openingPinnedTabId != null) return@TabsPullMorphOverlay
+                    openingPinnedTabId = tabId
+                    viewModel.selectTab(tabId, dismiss = false)
+                    scope.launch {
+                        openingPinnedProgress.snapTo(0f)
+                        openingPinnedProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                        )
+                        viewModel.dismissOverlays()
+                        pinnedPullProgress.snapTo(0f)
+                        openingPinnedTabId = null
+                        openingPinnedProgress.snapTo(0f)
+                    }
                 },
                 onTogglePinTab = viewModel::togglePinTab,
                 onCloseTab = viewModel::closeTab,
@@ -614,6 +688,26 @@ fun BrowserApp(
                         }
                     }
                 },
+            )
+
+            // Окно с предложением выбрать EugeneW браузером по умолчанию (после 10 мин использования)
+            DefaultBrowserPromptDialog(
+                visible = showDefaultBrowserPrompt,
+                hapticsEnabled = state.settings.hapticsEnabled,
+                onSelectDefaultBrowser = {
+                    val intent = DefaultBrowserHelper.createDefaultBrowserChooserIntent(context)
+                    if (intent != null) {
+                        try {
+                            defaultBrowserLauncher.launch(intent)
+                        } catch (_: Exception) {
+                            try {
+                                defaultBrowserLauncher.launch(DefaultBrowserHelper.createFallbackSettingsIntent())
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                },
+                onDismiss = viewModel::dismissDefaultBrowserPrompt,
             )
         },
     )

@@ -44,6 +44,7 @@ class BrowserViewModel(
             searchEngine = preferences.searchEngine.value,
             settings = preferences.settings.value,
             tutorialStep = if (!preferences.tutorialCompleted.value) TutorialStep.WELCOME else null,
+            defaultBrowserPromptPending = preferences.defaultBrowserPromptPending.value,
         ),
     )
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
@@ -202,10 +203,14 @@ class BrowserViewModel(
         persistSession()
     }
 
-    fun selectTab(tabId: String) {
+    fun selectTab(tabId: String, dismiss: Boolean = true) {
         _uiState.update { state ->
             if (state.tabs.none { it.id == tabId }) state
-            else state.copy(activeTabId = tabId, activeSheet = ActiveSheet.NONE, isSearchExpanded = false)
+            else if (dismiss) {
+                state.copy(activeTabId = tabId, activeSheet = ActiveSheet.NONE, isSearchExpanded = false)
+            } else {
+                state.copy(activeTabId = tabId)
+            }
         }
         persistSession()
     }
@@ -593,9 +598,54 @@ class BrowserViewModel(
         }
     }
 
+    fun recordForegroundSecond(isAlreadyDefault: Boolean) {
+        if (isAlreadyDefault) {
+            if (preferences.defaultBrowserPromptPending.value) {
+                preferences.setDefaultBrowserPromptPending(false)
+                _uiState.update { it.copy(defaultBrowserPromptPending = false) }
+            }
+            if (!preferences.defaultBrowserPromptDismissed.value) {
+                preferences.setDefaultBrowserPromptDismissed(true)
+            }
+            return
+        }
+        if (preferences.defaultBrowserPromptDismissed.value || preferences.defaultBrowserPromptPending.value) {
+            return
+        }
+        val nextSeconds = preferences.usageSecondsTotal.value + 1L
+        val reachedThreshold = nextSeconds >= DEFAULT_BROWSER_PROMPT_THRESHOLD_SECONDS
+        preferences.setUsageSecondsTotal(
+            seconds = nextSeconds,
+            flushToDisk = reachedThreshold || nextSeconds % 5L == 0L,
+        )
+        if (reachedThreshold) {
+            preferences.setDefaultBrowserPromptPending(true)
+            _uiState.update { it.copy(defaultBrowserPromptPending = true) }
+        }
+    }
+
+    fun checkDefaultBrowserStatus(isAlreadyDefault: Boolean) {
+        if (isAlreadyDefault && preferences.defaultBrowserPromptPending.value) {
+            preferences.setDefaultBrowserPromptPending(false)
+            preferences.setDefaultBrowserPromptDismissed(true)
+            _uiState.update { it.copy(defaultBrowserPromptPending = false) }
+        }
+    }
+
+    fun dismissDefaultBrowserPrompt() {
+        preferences.setDefaultBrowserPromptPending(false)
+        preferences.setDefaultBrowserPromptDismissed(true)
+        _uiState.update { it.copy(defaultBrowserPromptPending = false) }
+    }
+
     fun persistSession() {
         val state = _uiState.value
         preferences.saveTabsSession(state.tabs, state.activeTabId)
+        preferences.setUsageSecondsTotal(preferences.usageSecondsTotal.value, flushToDisk = true)
+    }
+
+    private companion object {
+        const val DEFAULT_BROWSER_PROMPT_THRESHOLD_SECONDS = 600L
     }
 
     private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {

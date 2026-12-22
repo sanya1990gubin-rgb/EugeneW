@@ -137,6 +137,7 @@ enum class DockPinState {
     ORB,
     EDGE_LEFT,
     EDGE_RIGHT,
+    EDGE_TOP,
 }
 
 enum class LibrarySection {
@@ -245,6 +246,7 @@ data class BrowserUiState(
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val settings: BrowserSettings = BrowserSettings(),
     val tutorialStep: TutorialStep? = null,
+    val defaultBrowserPromptPending: Boolean = false,
 ) {
     val activeTab: BrowserTab
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()

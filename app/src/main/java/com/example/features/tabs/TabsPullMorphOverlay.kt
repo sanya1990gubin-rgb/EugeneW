@@ -84,6 +84,8 @@ fun TabsPullMorphOverlay(
     isPinnedMode: Boolean = false,
     immersiveCardsEnabled: Boolean = true,
     hapticsEnabled: Boolean = true,
+    openingTabId: String? = null,
+    openingProgress: Float = 0f,
     onDragDelta: (Float) -> Unit,
     onDragEnd: (velocityY: Float) -> Unit,
     onSelectTab: (String) -> Unit,
@@ -94,6 +96,9 @@ fun TabsPullMorphOverlay(
     modifier: Modifier = Modifier,
 ) {
     if (progress <= 0.004f) return
+    val openP = openingProgress.coerceIn(0f, 1f)
+    val sheetAlphaMult = (1f - openP * 1.45f).coerceIn(0f, 1f)
+    val sheetScaleMult = 1f + openP * 0.06f
 
     val density = LocalDensity.current
     val view = LocalView.current
@@ -117,16 +122,18 @@ fun TabsPullMorphOverlay(
             .collect { tick() }
     }
 
-    PullMorphSheet(
-        progress = progress,
-        originButtonCenterInRoot = tabsButtonCenterInRoot,
-        originIcon = if (isPinnedMode) Icons.Rounded.PushPin else Icons.Rounded.FolderCopy,
-        fallbackStartAlignment = if (isPinnedMode) Alignment.Start else Alignment.End,
-        desiredHeight = 316.dp,
-        testTag = if (isPinnedMode) "pinned_tabs_pull_overlay" else "tabs_pull_overlay",
-        modifier = modifier,
-    ) { contentEase, endWidth ->
-        Column(
+    Box(modifier = modifier.fillMaxSize()) {
+        PullMorphSheet(
+            progress = progress,
+            originButtonCenterInRoot = tabsButtonCenterInRoot,
+            originIcon = if (isPinnedMode) Icons.Rounded.PushPin else Icons.Rounded.FolderCopy,
+            fallbackStartAlignment = if (isPinnedMode) Alignment.Start else Alignment.End,
+            desiredHeight = 316.dp,
+            testTag = if (isPinnedMode) "pinned_tabs_pull_overlay" else "tabs_pull_overlay",
+            sheetAlphaMultiplier = sheetAlphaMult,
+            sheetScaleMultiplier = sheetScaleMult,
+        ) { contentEase, endWidth ->
+            Column(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -234,7 +241,8 @@ fun TabsPullMorphOverlay(
                             state = pagerState,
                             contentPadding = PaddingValues(horizontal = horizontalPeek),
                             pageSpacing = if (immersiveCardsEnabled) (-12).dp else 10.dp,
-                            beyondViewportPageCount = 2,
+                            beyondViewportPageCount = 1,
+                            userScrollEnabled = openingTabId == null,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -244,19 +252,19 @@ fun TabsPullMorphOverlay(
                             val absOffset = pageOffset.absoluteValue.coerceIn(0f, 2f)
 
                             val stackScale = if (immersiveCardsEnabled) {
-                                (1f - absOffset * 0.14f).coerceAtLeast(0.76f)
+                                (1f - absOffset * 0.13f).coerceAtLeast(0.78f)
                             } else {
                                 1f
                             }
                             val stackAlpha = if (immersiveCardsEnabled) {
-                                (1f - absOffset * 0.30f).coerceAtLeast(0.32f)
+                                (1f - absOffset * 0.28f).coerceAtLeast(0.36f)
                             } else {
                                 1f
                             }
                             val fanEase = 0.55f + 0.45f * contentEase
                             val tuckTranslationX = if (immersiveCardsEnabled) {
-                                pageOffset * with(density) { 26.dp.toPx() } * fanEase +
-                                    (1f - contentEase) * pageOffset * with(density) { -22.dp.toPx() }
+                                pageOffset * with(density) { 24.dp.toPx() } * fanEase +
+                                    (1f - contentEase) * pageOffset * with(density) { -20.dp.toPx() }
                             } else {
                                 (1f - contentEase) * pageOffset * with(density) { -18.dp.toPx() }
                             }
@@ -265,22 +273,19 @@ fun TabsPullMorphOverlay(
                             } else {
                                 0f
                             }
-                            val tiltZ = if (immersiveCardsEnabled) pageOffset * -4.2f * fanEase else 0f
-                            val tiltY = if (immersiveCardsEnabled) pageOffset * 11f * fanEase else 0f
+                            val tiltZ = if (immersiveCardsEnabled) pageOffset * -3.6f * fanEase else 0f
 
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .zIndex(-absOffset)
                                     .graphicsLayer {
-                                        cameraDistance = 12f * density.density
                                         scaleX = stackScale
                                         scaleY = stackScale
                                         alpha = stackAlpha
                                         translationX = tuckTranslationX
                                         translationY = tuckTranslationY
                                         rotationZ = tiltZ
-                                        rotationY = tiltY
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -290,11 +295,12 @@ fun TabsPullMorphOverlay(
                                         tab = tab,
                                         favicon = favicons[tab.id],
                                         isSelected = tab.id == activeTabId,
-                                        isFocusedInDeck = absOffset < 0.35f,
                                         ewLogoRes = logoRes,
                                         onClick = {
-                                            tick()
-                                            onSelectTab(tab.id)
+                                            if (openingTabId == null) {
+                                                tick()
+                                                onSelectTab(tab.id)
+                                            }
                                         },
                                         onTogglePin = {
                                             tick()
@@ -347,16 +353,111 @@ fun TabsPullMorphOverlay(
                             }
                         }
                     }
+            }
+        }
+
+        // Плавное раскрытие выбранной вкладки поверх растворяющегося меню
+        val openingTab = if (openingTabId != null && openP > 0.004f) {
+            tabs.firstOrNull { it.id == openingTabId }
+        } else {
+            null
+        }
+        if (openingTab != null) {
+            val expandScale = 1f + openP * 1.45f
+            val liftY = -openP * with(density) { 88.dp.toPx() }
+            val cardAlpha = (1f - ((openP - 0.18f) / 0.82f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 86.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = 42.dp)
+                        .width(196.dp)
+                        .height(228.dp)
+                        .graphicsLayer {
+                            scaleX = expandScale
+                            scaleY = expandScale
+                            translationY = liftY
+                            alpha = cardAlpha
+                        }
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val openingFavicon = favicons[openingTab.id]
+                    val openingFaviconImg = remember(openingFavicon) {
+                        if (openingFavicon != null && !openingFavicon.isRecycled) {
+                            try {
+                                openingFavicon.asImageBitmap()
+                            } catch (_: Exception) {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                    val openingLabel = if (openingTab.isHome) {
+                        stringResource(R.string.home_tab_title)
+                    } else {
+                        openingTab.displayDomain.ifBlank { openingTab.title }
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                openingTab.isHome -> Image(
+                                    painter = painterResource(id = logoRes),
+                                    contentDescription = openingLabel,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.size(42.dp),
+                                )
+                                openingFaviconImg != null -> Image(
+                                    bitmap = openingFaviconImg,
+                                    contentDescription = openingLabel,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                )
+                                else -> Text(
+                                    text = openingLabel.firstOrNull()?.uppercaseChar()?.toString() ?: "E",
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = openingLabel,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
                 }
             }
         }
+    }
+}
 
 @Composable
 private fun TabWindowFolderCard(
     tab: BrowserTab,
     favicon: Bitmap?,
     isSelected: Boolean,
-    isFocusedInDeck: Boolean,
     ewLogoRes: Int,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
@@ -367,14 +468,12 @@ private fun TabWindowFolderCard(
     val closeInteraction = remember { MutableInteractionSource() }
     val pinInteraction = remember { MutableInteractionSource() }
 
-    val folderBg by animateColorAsState(
-        targetValue = when {
-            isSelected -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.92f)
-            isFocusedInDeck -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.78f)
-            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-        },
-        label = "tab_folder_bg",
-    )
+    // Статичный спокойный тон без скачков и вспышек при пролистывании карточек
+    val folderBg = if (isSelected) {
+        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.92f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.74f)
+    }
 
     val label = if (tab.isHome) {
         stringResource(R.string.home_tab_title)

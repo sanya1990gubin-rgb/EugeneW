@@ -2,9 +2,7 @@ package com.example.features.browser
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -14,8 +12,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -44,7 +40,6 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,8 +64,6 @@ import com.example.core.blur.NaturalBlurSurface
 import com.example.core.model.BrowserTab
 import com.example.core.motion.ewPressScale
 import com.example.ui.theme.EwShapes
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Компактное содержимое нижнего дока внутри единого [com.example.features.dock.MorphingDock].
@@ -82,7 +75,8 @@ fun BrowserDockBarContent(
     tabsPullProgress: Float,
     tabsButtonBounceScale: Float = 1f,
     urlPillAlpha: Float = 1f,
-    holdToHideEnabled: Boolean = true,
+    urlHoldProgress: Float = 0f,
+    isUrlPillPressed: Boolean = false,
     hapticsEnabled: Boolean = true,
     onUrlPillBoundsChanged: (Rect) -> Unit = {},
     onTabsButtonPositioned: (Offset) -> Unit,
@@ -90,22 +84,21 @@ fun BrowserDockBarContent(
     onTabsDragEnd: (velocityY: Float) -> Unit,
     onBack: () -> Unit,
     onUrlBarClick: () -> Unit,
-    onHoldToOrb: () -> Unit,
     onTabsClick: () -> Unit,
     onMenuClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
-    val scope = rememberCoroutineScope()
     val backInteraction = remember { MutableInteractionSource() }
-    val urlInteraction = remember { MutableInteractionSource() }
     val tabsInteraction = remember { MutableInteractionSource() }
     val menuInteraction = remember { MutableInteractionSource() }
 
-    val holdProgress = remember { Animatable(0f) }
     val currentOnUrlBarClick by rememberUpdatedState(onUrlBarClick)
-    val currentOnHoldToOrb by rememberUpdatedState(onHoldToOrb)
-    val currentHoldEnabled by rememberUpdatedState(holdToHideEnabled)
+    val urlPressScale by animateFloatAsState(
+        targetValue = if (isUrlPillPressed) 0.96f else 1f,
+        animationSpec = com.example.core.motion.EwMotion.TactilePressSpring,
+        label = "url_pill_press_scale",
+    )
     val tick = {
         if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
@@ -158,74 +151,20 @@ fun BrowserDockBarContent(
                 }
                 .graphicsLayer {
                     alpha = urlPillAlpha
-                    val pressScale = 1f - holdProgress.value * 0.065f
+                    val pressScale = urlPressScale * (1f - urlHoldProgress * 0.065f)
                     scaleX = pressScale
                     scaleY = pressScale
                 }
-                .ewPressScale(urlInteraction, pressedScale = 0.96f)
                 .semantics {
                     onClick {
                         currentOnUrlBarClick()
                         true
                     }
                 }
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val downPos = down.position
-                        var triggeredHold = false
-                        var cancelledByMove = false
-                        val touchSlop = viewConfiguration.touchSlop
-
-                        val holdJob = if (currentHoldEnabled) {
-                            scope.launch {
-                                delay(130L)
-                                holdProgress.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(durationMillis = 870, easing = LinearEasing),
-                                )
-                                triggeredHold = true
-                                if (hapticsEnabled) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                }
-                                currentOnHoldToOrb()
-                            }
-                        } else {
-                            null
-                        }
-
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null || !change.pressed) {
-                                    break
-                                }
-                                if ((change.position - downPos).getDistance() > touchSlop) {
-                                    cancelledByMove = true
-                                    break
-                                }
-                            }
-                        } finally {
-                            holdJob?.cancel()
-                            if (!triggeredHold) {
-                                scope.launch {
-                                    holdProgress.animateTo(0f, tween(durationMillis = 160))
-                                }
-                                if (!cancelledByMove) {
-                                    tick()
-                                    currentOnUrlBarClick()
-                                }
-                            } else {
-                                scope.launch { holdProgress.snapTo(0f) }
-                            }
-                        }
-                    }
-                }
                 .testTag("browser_url_pill"),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                val fill = holdProgress.value
+                val fill = urlHoldProgress.coerceIn(0f, 1f)
                 if (fill > 0.01f) {
                     Box(
                         modifier = Modifier

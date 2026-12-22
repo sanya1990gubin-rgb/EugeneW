@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -38,15 +39,14 @@ private class OriginHolder {
     var value: Offset = Offset.Zero
 }
 
+private val SheetFinalShape = RoundedCornerShape(32.dp)
+
 /**
- * Общий плавный морфинг-контейнер для вытягиваемых меню (Недавние вкладки, Закрепы, Настройки).
+ * Общий оптимизированный морфинг-контейнер для вытягиваемых меню (Недавние вкладки, Закрепы, Настройки).
  *
- * Особенности переработанной анимации:
- * - Вырастает из точного силуэта круглой кнопки (58.dp) с раздельным раскрытием осей:
- *   сначала мягко расходится по ширине, затем плавно раскрывается вверх.
- * - Иконка исходной кнопки плавно растворяется внутри растущей капсулы (бесшовная передача).
- * - Упругое сжатие-растяжение при перетягивании пальцем (squash & stretch).
- * - Содержимое проявляется поэтапно с мягким подъёмом и масштабированием.
+ * Размер содержимого фиксирован на весь жест, а раскрытие выполняется целиком на GPU через
+ * [graphicsLayer] (scaleX/scaleY/translationX/translationY/alpha), чтобы HorizontalPager и списки
+ * не переизмерялись и не перерисовывались на каждом кадре.
  */
 @Composable
 fun PullMorphSheet(
@@ -57,9 +57,11 @@ fun PullMorphSheet(
     desiredHeight: Dp,
     testTag: String,
     modifier: Modifier = Modifier,
+    sheetAlphaMultiplier: Float = 1f,
+    sheetScaleMultiplier: Float = 1f,
     content: @Composable BoxScope.(contentEase: Float, panelWidth: Dp) -> Unit,
 ) {
-    if (progress <= 0.004f) return
+    if (progress <= 0.004f || sheetAlphaMultiplier <= 0.004f) return
 
     val density = LocalDensity.current
     val containerOrigin = remember { OriginHolder() }
@@ -73,12 +75,12 @@ fun PullMorphSheet(
     val heightT = clamped.pow(0.90f)
     val centerXT = clamped * clamped * (3f - 2f * clamped)
 
-    val surfaceAlpha = (clamped / 0.11f).coerceIn(0f, 1f)
-    val ghostIconAlpha = (1f - (clamped / 0.36f)).coerceIn(0f, 1f)
-    val ghostIconScale = 1f + clamped * 0.45f
+    val surfaceAlpha = ((clamped / 0.11f).coerceIn(0f, 1f)) * sheetAlphaMultiplier.coerceIn(0f, 1f)
+    val ghostIconAlpha = ((1f - (clamped / 0.34f)).coerceIn(0f, 1f)) * sheetAlphaMultiplier.coerceIn(0f, 1f)
+    val ghostIconScale = 1f + clamped * 0.42f
 
-    val rawReveal = ((clamped - 0.16f) / 0.62f).coerceIn(0f, 1f)
-    val contentEase = 1f - (1f - rawReveal).pow(2.5f)
+    val rawReveal = ((clamped - 0.18f) / 0.58f).coerceIn(0f, 1f)
+    val contentEase = 1f - (1f - rawReveal).pow(2.3f)
 
     BoxWithConstraints(
         modifier = modifier
@@ -99,15 +101,12 @@ fun PullMorphSheet(
         val endHeight = desiredHeight.coerceAtMost(maxAllowedHeight)
 
         val startSize = 58.dp
-        val startCorner = 29.dp
-        val endCorner = 32.dp
 
-        val stretchY = 40.dp * dampedOverscroll
-        val pinchX = 9.dp * dampedOverscroll
+        val stretchY = 34.dp * dampedOverscroll
+        val pinchX = 8.dp * dampedOverscroll
 
         val curWidth = (lerp(startSize, endWidth, widthT) - pinchX).coerceAtLeast(1.dp)
         val curHeight = (lerp(startSize, endHeight, heightT) + stretchY).coerceAtLeast(1.dp)
-        val curCorner = lerp(startCorner, endCorner, widthT).coerceAtLeast(0.dp)
 
         val fallbackStartX = when (fallbackStartAlignment) {
             Alignment.Start -> 51.dp
@@ -137,17 +136,29 @@ fun PullMorphSheet(
         val curCenterX = lerp(localStartX, endCenterX, centerXT)
         val curBottomY = lerp(localStartBottomY, endBottomY, heightT)
 
-        val curLeftPx = with(density) { (curCenterX - curWidth / 2).toPx() }
-        val curTopPx = with(density) { (curBottomY - curHeight).toPx() }
+        val endLeftPx = with(density) { (endCenterX - endWidth / 2).toPx() }
+        val endTopPx = with(density) { (endBottomY - endHeight).toPx() }
+
+        val targetScaleX = ((curWidth / endWidth).coerceAtLeast(0.05f)) * sheetScaleMultiplier.coerceAtLeast(0.05f)
+        val targetScaleY = ((curHeight / endHeight).coerceAtLeast(0.05f)) * sheetScaleMultiplier.coerceAtLeast(0.05f)
+        val transX = with(density) { (curCenterX - endCenterX).toPx() }
+        val transY = with(density) { (curBottomY - endBottomY).toPx() }
 
         NaturalBlurSurface(
-            shape = RoundedCornerShape(curCorner),
+            shape = SheetFinalShape,
             elevation = NaturalBlurElevation.Primary,
             modifier = Modifier
-                .offset { IntOffset(curLeftPx.roundToInt(), curTopPx.roundToInt()) }
-                .width(curWidth)
-                .height(curHeight)
-                .graphicsLayer { alpha = surfaceAlpha }
+                .offset { IntOffset(endLeftPx.roundToInt(), endTopPx.roundToInt()) }
+                .width(endWidth)
+                .height(endHeight)
+                .graphicsLayer {
+                    transformOrigin = TransformOrigin(0.5f, 1f)
+                    scaleX = targetScaleX
+                    scaleY = targetScaleY
+                    translationX = transX
+                    translationY = transY
+                    alpha = surfaceAlpha
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -155,33 +166,36 @@ fun PullMorphSheet(
                 )
                 .testTag(testTag),
         ) {
-            if (ghostIconAlpha > 0.02f) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = originIcon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .graphicsLayer {
-                                alpha = ghostIconAlpha
-                                scaleX = ghostIconScale
-                                scaleY = ghostIconScale
-                                translationY = -clamped * with(density) { 10.dp.toPx() }
-                            },
-                    )
-                }
-            }
-
             if (contentEase > 0.02f) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                ) {
+                Box(modifier = Modifier.fillMaxSize()) {
                     content(contentEase, endWidth)
                 }
+            }
+        }
+
+        // Иконка исходной кнопки рендерится отдельно, чтобы не искажалась масштабированием панели
+        if (ghostIconAlpha > 0.02f) {
+            val iconX = with(density) { (curCenterX - startSize / 2).toPx() }
+            val iconY = with(density) { (curBottomY - curHeight / 2 - startSize / 2).toPx() }
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(iconX.roundToInt(), iconY.roundToInt()) }
+                    .size(startSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = originIcon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer {
+                            alpha = ghostIconAlpha
+                            scaleX = ghostIconScale
+                            scaleY = ghostIconScale
+                            translationY = -clamped * with(density) { 10.dp.toPx() }
+                        },
+                )
             }
         }
     }

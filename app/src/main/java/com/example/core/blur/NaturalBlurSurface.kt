@@ -21,8 +21,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -49,16 +47,16 @@ import androidx.compose.ui.unit.dp
  */
 @Immutable
 data class NaturalBlurSpec(
-    val blurRadius: Dp = 24.dp,
-    val surfaceBlurRadius: Dp = 26.dp,
-    val lightSurfaceAlpha: Float = 0.78f,
-    val darkSurfaceAlpha: Float = 0.74f,
+    val blurRadius: Dp = 14.dp,
+    val surfaceBlurRadius: Dp = 16.dp,
+    val lightSurfaceAlpha: Float = 0.80f,
+    val darkSurfaceAlpha: Float = 0.76f,
     val lightNestedSurfaceAlpha: Float = 0.88f,
     val darkNestedSurfaceAlpha: Float = 0.84f,
     val lightFallbackAlpha: Float = 0.94f,
     val darkFallbackAlpha: Float = 0.92f,
-    val lightScrimAlpha: Float = 0.14f,
-    val darkScrimAlpha: Float = 0.34f,
+    val lightScrimAlpha: Float = 0.16f,
+    val darkScrimAlpha: Float = 0.36f,
 )
 
 enum class NaturalBlurElevation {
@@ -166,7 +164,22 @@ fun NaturalBlurHost(
     )
 
     val effectiveBlurProgress = maxOf(overlayProgress, externalBlurProgress.coerceIn(0f, 1f))
-    val animatedBackdropBlur = if (blurEnabled) spec.blurRadius * effectiveBlurProgress else 0.dp
+    val density = LocalDensity.current
+    val overlayBlurActive = blurEnabled && NaturalBlurDefaults.supportsHardwareBlur && effectiveBlurProgress > 0.12f
+    val overlayBlurPx = with(density) { spec.blurRadius.toPx().coerceAtLeast(1f) }
+    val memoizedOverlayBlurEffect = remember(overlayBlurPx, blurEnabled) {
+        if (blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            android.graphics.RenderEffect
+                .createBlurEffect(
+                    overlayBlurPx,
+                    overlayBlurPx,
+                    android.graphics.Shader.TileMode.CLAMP,
+                )
+                .asComposeRenderEffect()
+        } else {
+            null
+        }
+    }
     val targetScrimAlpha = when {
         !blurEnabled && isDark -> (spec.darkScrimAlpha + 0.14f).coerceAtMost(0.55f)
         !blurEnabled -> (spec.lightScrimAlpha + 0.12f).coerceAtMost(0.32f)
@@ -205,11 +218,11 @@ fun NaturalBlurHost(
                     }
                 )
                 .then(
-                    if (blurEnabled && NaturalBlurDefaults.supportsHardwareBlur && animatedBackdropBlur > 0.5.dp) {
-                        Modifier.blur(
-                            radius = animatedBackdropBlur,
-                            edgeTreatment = BlurredEdgeTreatment.Rectangle,
-                        )
+                    if (overlayBlurActive && memoizedOverlayBlurEffect != null) {
+                        Modifier.graphicsLayer {
+                            clip = true
+                            renderEffect = memoizedOverlayBlurEffect
+                        }
                     } else {
                         Modifier
                     }

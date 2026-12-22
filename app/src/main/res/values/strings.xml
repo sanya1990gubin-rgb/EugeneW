@@ -140,4 +140,10 @@
     <string name="tutorial_telegram_desc">Перейдите в канал и предложите в чате, что улучшить в следующих обновлениях.</string>
     <string name="tutorial_telegram_button">Перейти в Telegram</string>
     <string name="tutorial_telegram_pending">Ссылка на Telegram-канал скоро будет добавлена.</string>
+    <string name="edge_top_bookmark_cd">Потяните вниз или нажмите, чтобы вернуть строку поиска</string>
+    <string name="default_browser_title">Сделайте EugeneW браузером по умолчанию</string>
+    <string name="default_browser_desc">Вы пользуетесь браузером уже более 10 минут. Назначьте EugeneW основным, чтобы ссылки сразу открывались здесь.</string>
+    <string name="default_browser_select">Выбрать по умолчанию</string>
+    <string name="default_browser_close">Закрыть</string>
+    <string name="default_browser_close_countdown">Закрыть (%1$d)</string>
 </resources>
