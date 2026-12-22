@@ -1,19 +1,31 @@
 package com.example.engine
 
 import android.annotation.SuppressLint
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.os.Environment
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.SslErrorHandler
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,13 +33,18 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.R
+import com.example.core.model.BrowserSettings
+import com.example.core.security.BrowserSecurity
 
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 /**
  * Пул живых экземпляров Chromium WebView по ID вкладки.
- * При переключении вкладок сохраняются прокрутка, состояние форм и история.
+ * Применяет строгие протоколы защиты: Safe Browsing, запрет mixed-content,
+ * отклонённые невалидные SSL-сертификаты, фильтрацию схем, защиту загрузок,
+ * блокировку всплывающих окон и запрет несанкционированных запросов к камере/геоданным.
  */
 @Stable
 class ChromiumWebViewPool(
@@ -36,11 +53,29 @@ class ChromiumWebViewPool(
     private val webViews = mutableMapOf<String, WebView>()
     private val desktopFlags = mutableMapOf<String, Boolean>()
     private val defaultUserAgents = mutableMapOf<String, String>()
+    private var currentSettings: BrowserSettings = BrowserSettings()
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun obtain(context: Context, tabId: String, initialUrl: String, isDesktop: Boolean): WebView {
+    @Suppress("DEPRECATION")
+    fun obtain(
+        context: Context,
+        tabId: String,
+        initialUrl: String,
+        isDesktop: Boolean,
+        settingsModel: BrowserSettings = currentSettings,
+    ): WebView {
+        currentSettings = settingsModel
+        val isDebuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!isDebuggable) {
+            try {
+                WebView.setWebContentsDebuggingEnabled(false)
+            } catch (_: Exception) {
+            }
+        }
+
         val existing = webViews[tabId]
         if (existing != null) {
+            applyWebSettings(existing, settingsModel)
             if (desktopFlags[tabId] != isDesktop) {
                 applyDesktopMode(existing, tabId, isDesktop, reload = false)
             }
@@ -57,26 +92,62 @@ class ChromiumWebViewPool(
             desktopFlags[tabId] = isDesktop
 
             settings.apply {
-                javaScriptEnabled = true
                 domStorageEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
+                allowFileAccessFromFileURLs = false
+                allowUniversalAccessFromFileURLs = false
                 loadWithOverviewMode = true
                 useWideViewPort = true
-                builtInZoomControls = true
                 displayZoomControls = false
-                setSupportZoom(true)
                 mediaPlaybackRequiresUserGesture = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 cacheMode = WebSettings.LOAD_DEFAULT
+                setSupportMultipleWindows(false)
                 if (isDesktop) {
                     userAgentString = DESKTOP_USER_AGENT
                 }
             }
+            applyWebSettings(this, settingsModel)
 
-            try {
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-            } catch (_: Exception) {
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+                val rawUrl = url.orEmpty()
+                val safeUrl = BrowserSecurity.sanitizeAndUpgradeUrl(rawUrl, currentSettings.httpsOnlyMode)
+                    ?: return@setDownloadListener
+                val safeMime = mimeType.orEmpty().ifBlank { "application/octet-stream" }
+                val rawName = URLUtil.guessFileName(safeUrl, contentDisposition, safeMime)
+                val fileName = BrowserSecurity.sanitizeFileName(rawName)
+                var systemId = -1L
+                try {
+                    val uri = Uri.parse(safeUrl)
+                    val request = DownloadManager.Request(uri).apply {
+                        setTitle(fileName)
+                        setDescription(uri.host.orEmpty())
+                        setMimeType(safeMime)
+                        if (!userAgent.isNullOrBlank()) {
+                            addRequestHeader("User-Agent", userAgent)
+                        }
+                        setNotificationVisibility(
+                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
+                        )
+                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                    }
+                    val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                    systemId = manager?.enqueue(request) ?: -1L
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.download_started),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } catch (_: Exception) {
+                }
+                callbacks.onDownloadStarted(
+                    url = safeUrl,
+                    fileName = fileName,
+                    mimeType = safeMime,
+                    contentLength = contentLength,
+                    systemDownloadId = systemId,
+                )
             }
 
             webViewClient = object : WebViewClient() {
@@ -84,20 +155,42 @@ class ChromiumWebViewPool(
                     view: WebView?,
                     request: WebResourceRequest?,
                 ): Boolean {
-                    val uri = request?.url ?: return false
-                    val scheme = uri.scheme?.lowercase() ?: return false
-                    if (scheme == "http" || scheme == "https" || scheme == "about") {
+                    val uri = request?.url ?: return true
+                    if (BrowserSecurity.isBlockedScheme(uri)) {
+                        return true
+                    }
+                    val scheme = uri.scheme?.lowercase() ?: return true
+                    if (scheme == "http" || scheme == "https") {
+                        val upgraded = BrowserSecurity.sanitizeAndUpgradeUrl(
+                            rawUrl = uri.toString(),
+                            httpsOnly = currentSettings.httpsOnlyMode,
+                        )
+                        if (upgraded != null && upgraded != uri.toString() && request.isForMainFrame) {
+                            view?.loadUrl(upgraded)
+                            return true
+                        }
                         return false
                     }
+                    val externalIntent = BrowserSecurity.buildSafeExternalIntent(uri) ?: return true
                     return try {
-                        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
+                        context.startActivity(externalIntent)
                         true
                     } catch (_: Exception) {
                         true
                     }
+                }
+
+                override fun onReceivedSslError(
+                    view: WebView?,
+                    handler: SslErrorHandler?,
+                    error: SslError?,
+                ) {
+                    // Никогда не пропускаем невалидные/подменённые сертификаты
+                    handler?.cancel()
+                    callbacks.onPageError(
+                        tabId = tabId,
+                        message = context.getString(R.string.ssl_blocked_error),
+                    )
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -119,7 +212,7 @@ class ChromiumWebViewPool(
                         canGoBack = view?.canGoBack() == true,
                         canGoForward = view?.canGoForward() == true,
                     )
-                    if (target.startsWith("http")) {
+                    if (BrowserSecurity.isSafeWebUrl(target)) {
                         callbacks.onVisitCommitted(target, title)
                     }
                 }
@@ -166,24 +259,54 @@ class ChromiumWebViewPool(
                         callbacks.onFaviconReceived(tabId, icon)
                     }
                 }
+
+                override fun onGeolocationPermissionsShowPrompt(
+                    origin: String?,
+                    callback: GeolocationPermissions.Callback?,
+                ) {
+                    // Принцип минимальных привилегий: отклоняем запросы геолокации
+                    callback?.invoke(origin, false, false)
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    // Не выдаём сайтам доступ к камере/микрофону без явных разрешений
+                    request?.deny()
+                }
             }
         }
 
         webViews[tabId] = webView
-        if (initialUrl.isNotBlank()) {
-            webView.loadUrl(initialUrl)
+        val safeInitial = BrowserSecurity.sanitizeAndUpgradeUrl(initialUrl, settingsModel.httpsOnlyMode)
+        if (!safeInitial.isNullOrBlank()) {
+            webView.loadUrl(safeInitial)
         }
         return webView
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun applyWebSettings(webView: WebView, model: BrowserSettings) {
+        webView.settings.apply {
+            javaScriptEnabled = model.javaScriptEnabled
+            javaScriptCanOpenWindowsAutomatically = !model.blockPopups
+            builtInZoomControls = model.zoomEnabled
+            setSupportZoom(model.zoomEnabled)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                safeBrowsingEnabled = model.safeBrowsingEnabled
+            }
+        }
+        try {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, model.thirdPartyCookies)
+        } catch (_: Exception) {
+        }
     }
 
     fun execute(command: EngineCommand) {
         when (command) {
             is EngineCommand.LoadUrl -> {
-                val wv = webViews[command.tabId]
-                if (wv != null) {
-                    if (command.url.isNotBlank()) {
-                        wv.loadUrl(command.url)
-                    }
+                val wv = webViews[command.tabId] ?: return
+                val safe = BrowserSecurity.sanitizeAndUpgradeUrl(command.url, currentSettings.httpsOnlyMode)
+                if (!safe.isNullOrBlank()) {
+                    wv.loadUrl(safe)
                 }
             }
             is EngineCommand.GoBack -> {
@@ -204,7 +327,52 @@ class ChromiumWebViewPool(
                 val wv = webViews[command.tabId] ?: return
                 applyDesktopMode(wv, command.tabId, command.enabled, reload = true)
             }
+            is EngineCommand.ApplySettings -> {
+                currentSettings = command.settings
+                webViews.values.forEach { applyWebSettings(it, command.settings) }
+            }
+            is EngineCommand.ClearSiteData -> {
+                clearAllSiteData()
+            }
             is EngineCommand.DestroyTab -> destroyTab(command.tabId)
+        }
+    }
+
+    private fun clearAllSiteData() {
+        try {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {
+        }
+        try {
+            WebStorage.getInstance().deleteAllData()
+        } catch (_: Exception) {
+        }
+        webViews.values.forEach { wv ->
+            try {
+                wv.clearCache(true)
+                wv.clearFormData()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun captureSnapshot(tabId: String): Bitmap? {
+        val wv = webViews[tabId] ?: return null
+        val w = wv.width
+        val h = wv.height
+        if (w <= 0 || h <= 0) return null
+        return try {
+            val scale = 0.5f
+            val bmpW = (w * scale).toInt().coerceIn(1, 540)
+            val bmpH = (h * scale).toInt().coerceIn(1, 960)
+            val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.RGB_565)
+            val canvas = Canvas(bitmap)
+            canvas.scale(bmpW.toFloat() / w.toFloat(), bmpH.toFloat() / h.toFloat())
+            wv.draw(canvas)
+            bitmap
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -243,6 +411,7 @@ fun ChromiumWebViewHost(
     tabId: String,
     url: String,
     isDesktopMode: Boolean,
+    settings: BrowserSettings,
     pool: ChromiumWebViewPool,
     pendingCommand: EngineCommand?,
     onCommandHandled: () -> Unit,
@@ -253,6 +422,10 @@ fun ChromiumWebViewHost(
             pool.execute(pendingCommand)
             onCommandHandled()
         }
+    }
+
+    LaunchedEffect(settings) {
+        pool.execute(EngineCommand.ApplySettings(settings))
     }
 
     val containerFactory = remember {
@@ -270,14 +443,16 @@ fun ChromiumWebViewHost(
         modifier = modifier,
         factory = containerFactory,
         update = { container ->
-            val target = pool.obtain(container.context, tabId, url, isDesktopMode)
+            val target = pool.obtain(container.context, tabId, url, isDesktopMode, settings)
             val currentChild = if (container.childCount > 0) container.getChildAt(0) else null
             if (currentChild !== target) {
                 (target.parent as? ViewGroup)?.removeView(target)
                 container.removeAllViews()
                 container.addView(target)
                 if (url.isNotBlank() && target.url.isNullOrBlank()) {
-                    target.loadUrl(url)
+                    BrowserSecurity.sanitizeAndUpgradeUrl(url, settings.httpsOnlyMode)?.let {
+                        target.loadUrl(it)
+                    }
                 }
                 target.onResume()
             }

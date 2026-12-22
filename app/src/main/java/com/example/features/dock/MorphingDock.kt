@@ -2,18 +2,20 @@ package com.example.features.dock
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateDp
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -22,68 +24,141 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderCopy
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurSurface
+import com.example.core.model.BrowserSettings
 import com.example.core.model.BrowserUiState
 import com.example.core.model.DockMode
+import com.example.core.model.DockPinState
+import com.example.core.model.HomeShortcut
 import com.example.core.model.LibrarySection
 import com.example.core.model.SearchEngine
 import com.example.core.model.ThemeMode
+import com.example.core.model.TranslateLanguage
 import com.example.core.motion.EwMotion
 import com.example.core.motion.ewPressScale
 import com.example.features.browser.BrowserDockBarContent
+import com.example.features.downloads.DownloadsPanelContent
 import com.example.features.library.LibraryPanelContent
 import com.example.features.search.SearchPanelContent
 import com.example.features.settings.MenuPanelContent
+import com.example.features.settings.SettingsPanelContent
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private enum class DockVisualState {
+    HOME_PLUS,
+    BAR,
+    ORB,
+    EDGE_LEFT,
+    EDGE_RIGHT,
+    SEARCH,
+    LIBRARY,
+    DOWNLOADS,
+    MENU,
+}
 
 /**
- * Единый морфирующийся нижний контейнер всего браузера EugeneW brauzer.
- * Кнопка "+" / док браузера плавно трансформируется в поиск, меню или библиотеку,
- * а при открытии вкладок док остаётся видимым, пока прямо из кнопки вкладок
- * над ним вырастает [com.example.features.tabs.TabsPullMorphOverlay].
+ * Единый морфирующийся нижний контейнер браузера EugeneW brauzer.
+ * Боковые кнопки главного экрана полностью персонализируются в Настройках
+ * (по умолчанию: слева — Настройки, справа — Недавние вкладки).
  */
 @Composable
 fun MorphingDock(
     state: BrowserUiState,
+    dockPinState: DockPinState,
+    isTabsOverlayOpen: Boolean,
     tabsPullProgress: Float,
+    pinnedPullProgress: Float,
+    settingsPullProgress: Float,
+    tabsButtonBounceScale: Float,
+    urlPillAlpha: Float = 1f,
+    searchPillAlpha: Float = 1f,
+    onUrlPillBoundsChanged: (Rect) -> Unit = {},
+    onSearchPillBoundsChanged: (Rect) -> Unit = {},
+    onPlusButtonBoundsChanged: (Rect) -> Unit = {},
+    onDockPinStateChange: (DockPinState) -> Unit,
     onTabsButtonPositioned: (Offset) -> Unit,
+    onPinnedButtonPositioned: (Offset) -> Unit,
+    onSettingsButtonPositioned: (Offset) -> Unit,
+    onTabsButtonBoundsChanged: (Rect) -> Unit = {},
+    onSettingsButtonBoundsChanged: (Rect) -> Unit = {},
     onTabsDragDelta: (Float) -> Unit,
-    onTabsDragEnd: () -> Unit,
+    onTabsDragEnd: (Float) -> Unit,
+    onPinnedDragDelta: (Float) -> Unit,
+    onPinnedDragEnd: (Float) -> Unit,
+    onSettingsDragDelta: (Float) -> Unit,
+    onSettingsDragEnd: (Float) -> Unit,
     onOpenSearch: (prefillCurrentUrl: Boolean) -> Unit,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
+    onFavoriteButtonClick: (Offset) -> Unit,
     onNewTab: () -> Unit,
     onToggleTabs: () -> Unit,
+    onTogglePinnedTabs: () -> Unit,
+    onTogglePinCurrentTab: () -> Unit,
     onOpenLibrary: (LibrarySection) -> Unit,
     onSelectLibrarySection: (LibrarySection) -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenSettings: () -> Unit,
     onDeleteBookmark: (String) -> Unit,
     onDeleteHistoryItem: (Long) -> Unit,
     onClearHistory: () -> Unit,
+    onDeleteDownload: (Long) -> Unit,
+    onClearDownloads: () -> Unit,
+    onClearSiteData: () -> Unit,
     onOpenMenu: () -> Unit,
     onBack: () -> Unit,
     onForward: () -> Unit,
@@ -91,29 +166,84 @@ fun MorphingDock(
     onHome: () -> Unit,
     onToggleBookmark: () -> Unit,
     onToggleDesktopMode: () -> Unit,
+    onTranslatePage: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onCycleTheme: () -> Unit,
     onSelectSearchEngine: (SearchEngine) -> Unit,
+    onSelectTranslateLanguage: (TranslateLanguage) -> Unit,
+    onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
     val mode = state.dockMode
     val activeTab = state.activeTab
-    val pillInteraction = remember { MutableInteractionSource() }
+    val settings = state.settings
+    val hapticsEnabled = settings.hapticsEnabled
+    val tick = {
+        if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
 
-    var dragOffset by remember { mutableFloatStateOf(0f) }
-    val animatedDragOffset by animateFloatAsState(
-        targetValue = dragOffset,
+    val pillInteraction = remember { MutableInteractionSource() }
+    val orbInteraction = remember { MutableInteractionSource() }
+    val edgeInteraction = remember { MutableInteractionSource() }
+
+    val effectivePin = if (mode == DockMode.BROWSER_DOCK && !isTabsOverlayOpen) {
+        dockPinState
+    } else {
+        DockPinState.BAR
+    }
+
+    val visualState = when {
+        mode == DockMode.HOME_PLUS -> DockVisualState.HOME_PLUS
+        mode == DockMode.SEARCH -> DockVisualState.SEARCH
+        mode == DockMode.LIBRARY -> DockVisualState.LIBRARY
+        mode == DockMode.DOWNLOADS -> DockVisualState.DOWNLOADS
+        mode == DockMode.MENU -> DockVisualState.MENU
+        effectivePin == DockPinState.ORB -> DockVisualState.ORB
+        effectivePin == DockPinState.EDGE_LEFT -> DockVisualState.EDGE_LEFT
+        effectivePin == DockPinState.EDGE_RIGHT -> DockVisualState.EDGE_RIGHT
+        else -> DockVisualState.BAR
+    }
+
+    val currentOnDockPinStateChange by rememberUpdatedState(onDockPinStateChange)
+
+    var orbXFraction by remember { mutableFloatStateOf(0.5f) }
+    var orbYFraction by remember { mutableFloatStateOf(0.84f) }
+
+    var isOrbDragging by remember { mutableStateOf(false) }
+    var orbDragDeltaX by remember { mutableFloatStateOf(0f) }
+    var orbDragDeltaY by remember { mutableFloatStateOf(0f) }
+
+    var isEdgePulling by remember { mutableStateOf(false) }
+    var edgePullDeltaX by remember { mutableFloatStateOf(0f) }
+
+    val restAnimX = remember { Animatable(0f) }
+    val restAnimY = remember { Animatable(0f) }
+
+    var sheetDragOffset by remember { mutableFloatStateOf(0f) }
+    val animatedSheetDragOffset by animateFloatAsState(
+        targetValue = sheetDragOffset,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 550f),
         label = "morphing_dock_drag",
     )
 
     LaunchedEffect(mode) {
-        dragOffset = 0f
+        sheetDragOffset = 0f
     }
 
-    val transition = updateTransition(targetState = mode, label = "unified_dock_morph")
+    LaunchedEffect(effectivePin) {
+        if (effectivePin == DockPinState.BAR) {
+            isOrbDragging = false
+            orbDragDeltaX = 0f
+            orbDragDeltaY = 0f
+            isEdgePulling = false
+            edgePullDeltaX = 0f
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -123,83 +253,154 @@ fun MorphingDock(
             .padding(bottom = 14.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
+        val maxWidthPx = with(density) { maxWidth.toPx() }
+        val maxHeightPx = with(density) { maxHeight.toPx() }
+        val orbSizeDp = 58.dp
+        val edgeVisualWidthDp = 30.dp
+        val edgeVisualHeightDp = 88.dp
+        val orbPx = with(density) { orbSizeDp.toPx() }
+        val edgeWPx = with(density) { edgeVisualWidthDp.toPx() }
+        val edgeHPx = with(density) { edgeVisualHeightDp.toPx() }
+        val sideMarginPx = with(density) { 12.dp.toPx() }
+        val topMarginPx = with(density) { 56.dp.toPx() }
+        val edgeRestoreThresholdPx = with(density) { 52.dp.toPx() }
+
         val maxPanelWidth = (maxWidth - 20.dp).coerceAtMost(580.dp)
         val maxPanelHeight = (maxHeight - 24.dp).coerceAtLeast(240.dp)
 
-        val menuDesiredHeight = (if (activeTab.isHome) 354.dp else 432.dp)
+        val menuDesiredHeight = (if (activeTab.isHome) 416.dp else 494.dp)
             .coerceAtMost(maxPanelHeight)
-        val searchDesiredHeight = maxPanelHeight.coerceAtMost(460.dp)
+        val searchDesiredHeight = maxPanelHeight.coerceAtMost(486.dp)
         val libraryDesiredHeight = maxPanelHeight.coerceAtMost(470.dp)
+        val downloadsDesiredHeight = maxPanelHeight.coerceAtMost(460.dp)
 
-        val containerWidth by transition.animateDp(
-            transitionSpec = { EwMotion.SpatialSpringDp },
+        val targetRestX = when (visualState) {
+            DockVisualState.ORB -> {
+                val minCx = orbPx / 2f + sideMarginPx
+                val maxCx = (maxWidthPx - orbPx / 2f - sideMarginPx).coerceAtLeast(minCx)
+                val cx = (orbXFraction * maxWidthPx).coerceIn(minCx, maxCx)
+                cx - maxWidthPx / 2f
+            }
+            DockVisualState.EDGE_LEFT -> edgeWPx / 2f - maxWidthPx / 2f
+            DockVisualState.EDGE_RIGHT -> maxWidthPx / 2f - edgeWPx / 2f
+            else -> 0f
+        }
+
+        val targetRestY = when (visualState) {
+            DockVisualState.ORB -> {
+                val minCy = orbPx / 2f + topMarginPx
+                val maxCy = (maxHeightPx - orbPx / 2f).coerceAtLeast(minCy)
+                val cy = (orbYFraction * maxHeightPx).coerceIn(minCy, maxCy)
+                cy - (maxHeightPx - orbPx / 2f)
+            }
+            DockVisualState.EDGE_LEFT,
+            DockVisualState.EDGE_RIGHT,
+            -> {
+                val minCy = edgeHPx / 2f + topMarginPx
+                val maxCy = (maxHeightPx - edgeHPx / 2f).coerceAtLeast(minCy)
+                val cy = (orbYFraction * maxHeightPx).coerceIn(minCy, maxCy)
+                cy - (maxHeightPx - edgeHPx / 2f)
+            }
+            else -> 0f
+        }
+
+        LaunchedEffect(targetRestX, targetRestY, visualState) {
+            if (!isOrbDragging && !isEdgePulling) {
+                launch { restAnimX.animateTo(targetRestX, EwMotion.SpatialSpringFloat) }
+                launch { restAnimY.animateTo(targetRestY, EwMotion.SpatialSpringFloat) }
+            }
+        }
+
+        val targetWidth = when (visualState) {
+            DockVisualState.HOME_PLUS -> 88.dp
+            DockVisualState.ORB -> orbSizeDp
+            DockVisualState.EDGE_LEFT,
+            DockVisualState.EDGE_RIGHT,
+            -> edgeVisualWidthDp
+            DockVisualState.BAR,
+            DockVisualState.SEARCH,
+            DockVisualState.LIBRARY,
+            DockVisualState.DOWNLOADS,
+            DockVisualState.MENU,
+            -> maxPanelWidth
+        }
+
+        val targetHeight = when (visualState) {
+            DockVisualState.HOME_PLUS -> 58.dp
+            DockVisualState.ORB -> orbSizeDp
+            DockVisualState.EDGE_LEFT,
+            DockVisualState.EDGE_RIGHT,
+            -> edgeVisualHeightDp
+            DockVisualState.BAR -> 60.dp
+            DockVisualState.SEARCH -> searchDesiredHeight
+            DockVisualState.LIBRARY -> libraryDesiredHeight
+            DockVisualState.DOWNLOADS -> downloadsDesiredHeight
+            DockVisualState.MENU -> menuDesiredHeight
+        }
+
+        val baseRadius = when (visualState) {
+            DockVisualState.HOME_PLUS,
+            DockVisualState.ORB,
+            -> 29.dp
+            DockVisualState.BAR -> 30.dp
+            DockVisualState.EDGE_LEFT,
+            DockVisualState.EDGE_RIGHT,
+            -> 22.dp
+            DockVisualState.SEARCH,
+            DockVisualState.LIBRARY,
+            DockVisualState.DOWNLOADS,
+            DockVisualState.MENU,
+            -> 32.dp
+        }
+
+        val containerWidth by animateDpAsState(
+            targetValue = targetWidth,
+            animationSpec = EwMotion.SpatialSpringDp,
             label = "dock_width",
-        ) { target ->
-            when (target) {
-                DockMode.HOME_PLUS -> 88.dp
-                DockMode.BROWSER_DOCK,
-                DockMode.SEARCH,
-                DockMode.TABS,
-                DockMode.LIBRARY,
-                DockMode.MENU,
-                -> maxPanelWidth
-            }
-        }
-
-        val containerHeight by transition.animateDp(
-            transitionSpec = { EwMotion.SpatialHeightSpringDp },
+        )
+        val containerHeight by animateDpAsState(
+            targetValue = targetHeight,
+            animationSpec = EwMotion.SpatialHeightSpringDp,
             label = "dock_height",
-        ) { target ->
-            when (target) {
-                DockMode.HOME_PLUS -> 58.dp
-                DockMode.BROWSER_DOCK,
-                DockMode.TABS,
-                -> 60.dp
-                DockMode.SEARCH -> searchDesiredHeight
-                DockMode.LIBRARY -> libraryDesiredHeight
-                DockMode.MENU -> menuDesiredHeight
-            }
-        }
+        )
+        val startCorner by animateDpAsState(
+            targetValue = if (visualState == DockVisualState.EDGE_LEFT) 0.dp else baseRadius,
+            animationSpec = EwMotion.SpatialSpringDp,
+            label = "dock_corner_start",
+        )
+        val endCorner by animateDpAsState(
+            targetValue = if (visualState == DockVisualState.EDGE_RIGHT) 0.dp else baseRadius,
+            animationSpec = EwMotion.SpatialSpringDp,
+            label = "dock_corner_end",
+        )
 
-        val cornerRadius by transition.animateDp(
-            transitionSpec = { EwMotion.SpatialSpringDp },
-            label = "dock_corner",
-        ) { target ->
-            when (target) {
-                DockMode.HOME_PLUS -> 29.dp
-                DockMode.BROWSER_DOCK,
-                DockMode.TABS,
-                -> 30.dp
-                DockMode.SEARCH,
-                DockMode.LIBRARY,
-                DockMode.MENU,
-                -> 32.dp
-            }
-        }
-
-        val plusRotate by transition.animateFloat(
-            transitionSpec = { EwMotion.SpatialSpringFloat },
+        val plusRotate by animateFloatAsState(
+            targetValue = if (visualState == DockVisualState.HOME_PLUS) 0f else 45f,
+            animationSpec = EwMotion.SpatialSpringFloat,
             label = "plus_icon_rotate",
-        ) { target ->
-            if (target == DockMode.HOME_PLUS) 0f else 45f
-        }
+        )
 
-        val dragProgress = (animatedDragOffset / 240f).coerceIn(0f, 1f)
+        val sheetDragProgress = (animatedSheetDragOffset / 240f).coerceIn(0f, 1f)
+        val edgeStretchRatio = if (visualState == DockVisualState.EDGE_LEFT || visualState == DockVisualState.EDGE_RIGHT) {
+            (abs(edgePullDeltaX) / edgeRestoreThresholdPx).coerceIn(0f, 1.35f)
+        } else {
+            0f
+        }
 
         val dismissDragModifier = if (mode.isExpanded) {
             Modifier.pointerInput(mode) {
                 detectVerticalDragGestures(
                     onDragEnd = {
-                        if (dragOffset > 96f) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        if (sheetDragOffset > 96f) {
+                            tick()
                             onDismiss()
                         } else {
-                            dragOffset = 0f
+                            sheetDragOffset = 0f
                         }
                     },
-                    onDragCancel = { dragOffset = 0f },
+                    onDragCancel = { sheetDragOffset = 0f },
                     onVerticalDrag = { _, delta ->
-                        dragOffset = (dragOffset + delta).coerceAtLeast(0f)
+                        sheetDragOffset = (sheetDragOffset + delta).coerceAtLeast(0f)
                     },
                 )
             }
@@ -208,32 +409,39 @@ fun MorphingDock(
         }
 
         val containerModifier = Modifier
-            .width(containerWidth)
-            .height(containerHeight)
+            .width(containerWidth.coerceAtLeast(1.dp))
+            .height(containerHeight.coerceAtLeast(1.dp))
             .graphicsLayer {
-                translationY = animatedDragOffset.coerceAtLeast(0f)
-                val shrink = 1f - dragProgress * 0.045f
-                scaleX = shrink
-                scaleY = shrink
+                translationX = restAnimX.value + orbDragDeltaX + edgePullDeltaX * 0.65f
+                translationY = restAnimY.value + orbDragDeltaY + animatedSheetDragOffset.coerceAtLeast(0f)
+                val sheetShrink = 1f - sheetDragProgress * 0.045f
+                val orbLiftScale = if (isOrbDragging) 1.09f else 1f
+                val edgeScaleX = 1f + edgeStretchRatio * 0.22f
+                val edgeScaleY = 1f - edgeStretchRatio * 0.06f
+                scaleX = sheetShrink * orbLiftScale * edgeScaleX
+                scaleY = sheetShrink * orbLiftScale * edgeScaleY
             }
             .then(
-                when (mode) {
-                    DockMode.HOME_PLUS -> Modifier
+                when (visualState) {
+                    DockVisualState.HOME_PLUS -> Modifier
                         .minimumInteractiveComponentSize()
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) {
+                                onPlusButtonBoundsChanged(coords.boundsInRoot())
+                            }
+                        }
                         .ewPressScale(pillInteraction, pressedScale = 0.91f)
                         .clickable(
                             interactionSource = pillInteraction,
                             indication = null,
                             onClick = {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                tick()
                                 onOpenSearch(false)
                             },
                         )
                         .testTag("home_plus_pill_button")
 
-                    DockMode.BROWSER_DOCK,
-                    DockMode.TABS,
-                    -> Modifier
+                    DockVisualState.BAR -> Modifier
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -241,7 +449,17 @@ fun MorphingDock(
                         )
                         .testTag("browser_bottom_dock")
 
-                    DockMode.SEARCH -> Modifier
+                    DockVisualState.ORB -> Modifier
+                        .ewPressScale(orbInteraction, pressedScale = 0.92f)
+                        .testTag("dock_search_orb")
+
+                    DockVisualState.EDGE_LEFT,
+                    DockVisualState.EDGE_RIGHT,
+                    -> Modifier
+                        .ewPressScale(edgeInteraction, pressedScale = 0.94f)
+                        .testTag("dock_edge_bookmark")
+
+                    DockVisualState.SEARCH -> Modifier
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -249,7 +467,7 @@ fun MorphingDock(
                         )
                         .testTag("expanded_search_panel")
 
-                    DockMode.LIBRARY -> Modifier
+                    DockVisualState.LIBRARY -> Modifier
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -257,7 +475,15 @@ fun MorphingDock(
                         )
                         .testTag("library_sheet")
 
-                    DockMode.MENU -> Modifier
+                    DockVisualState.DOWNLOADS -> Modifier
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
+                        .testTag("downloads_sheet")
+
+                    DockVisualState.MENU -> Modifier
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -267,31 +493,38 @@ fun MorphingDock(
                 },
             )
 
+        val safeStartCorner = startCorner.coerceAtLeast(0.dp)
+        val safeEndCorner = endCorner.coerceAtLeast(0.dp)
         NaturalBlurSurface(
-            shape = RoundedCornerShape(cornerRadius),
+            shape = RoundedCornerShape(
+                topStart = safeStartCorner,
+                bottomStart = safeStartCorner,
+                topEnd = safeEndCorner,
+                bottomEnd = safeEndCorner,
+            ),
             elevation = NaturalBlurElevation.Primary,
             modifier = containerModifier,
         ) {
             AnimatedContent(
-                targetState = mode,
+                targetState = visualState,
                 transitionSpec = {
-                    val enter = fadeIn(animationSpec = tween(durationMillis = 190, delayMillis = 45)) +
+                    val enter = fadeIn(animationSpec = tween(durationMillis = 190, delayMillis = 40)) +
                         scaleIn(
-                            initialScale = 0.94f,
+                            initialScale = 0.92f,
                             animationSpec = EwMotion.SpatialSpringFloat,
                         )
-                    val exit = fadeOut(animationSpec = tween(durationMillis = 120)) +
+                    val exit = fadeOut(animationSpec = tween(durationMillis = 110)) +
                         scaleOut(
-                            targetScale = 0.96f,
-                            animationSpec = tween(durationMillis = 120),
+                            targetScale = 0.94f,
+                            animationSpec = tween(durationMillis = 110),
                         )
                     enter.togetherWith(exit)
                 },
                 label = "dock_mode_content",
                 modifier = Modifier.fillMaxSize(),
-            ) { currentMode ->
-                when (currentMode) {
-                    DockMode.HOME_PLUS -> {
+            ) { currentVisual ->
+                when (currentVisual) {
+                    DockVisualState.HOME_PLUS -> {
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center,
@@ -307,43 +540,106 @@ fun MorphingDock(
                         }
                     }
 
-                    DockMode.BROWSER_DOCK,
-                    DockMode.TABS,
+                    DockVisualState.ORB -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = stringResource(R.string.search_orb_cd),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+
+                    DockVisualState.EDGE_LEFT,
+                    DockVisualState.EDGE_RIGHT,
                     -> {
+                        val isLeft = currentVisual == DockVisualState.EDGE_LEFT
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(if (isLeft) Alignment.CenterEnd else Alignment.CenterStart)
+                                    .padding(horizontal = 4.dp)
+                                    .width(3.5.dp)
+                                    .height(34.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.34f)),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = stringResource(R.string.edge_bookmark_cd),
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
+                                    .padding(horizontal = 4.dp)
+                                    .size(14.dp),
+                            )
+                        }
+                    }
+
+                    DockVisualState.BAR -> {
                         BrowserDockBarContent(
                             tab = activeTab,
                             tabsCount = state.tabs.size,
                             tabsPullProgress = tabsPullProgress,
+                            tabsButtonBounceScale = tabsButtonBounceScale,
+                            urlPillAlpha = urlPillAlpha,
+                            holdToHideEnabled = settings.holdToHideDockEnabled,
+                            hapticsEnabled = hapticsEnabled,
+                            onUrlPillBoundsChanged = onUrlPillBoundsChanged,
                             onTabsButtonPositioned = onTabsButtonPositioned,
                             onTabsDragDelta = onTabsDragDelta,
                             onTabsDragEnd = onTabsDragEnd,
                             onBack = onBack,
                             onUrlBarClick = { onOpenSearch(true) },
+                            onHoldToOrb = {
+                                orbXFraction = 0.5f
+                                orbYFraction = 0.86f
+                                onDockPinStateChange(DockPinState.ORB)
+                            },
                             onTabsClick = onToggleTabs,
                             onMenuClick = onOpenMenu,
                         )
                     }
 
-                    DockMode.SEARCH -> {
+                    DockVisualState.SEARCH -> {
                         SearchPanelContent(
                             query = state.searchQuery,
+                            isHomeTab = activeTab.isHome,
+                            isCurrentBookmarked = state.isCurrentUrlBookmarked,
+                            isCurrentTranslated = activeTab.isTranslated,
                             tabsCount = state.tabs.size,
                             history = state.history,
                             bookmarks = state.bookmarks,
                             searchEngine = state.searchEngine,
                             themeMode = state.themeMode,
+                            settings = settings,
                             dragHandleModifier = dismissDragModifier,
+                            searchPillAlpha = searchPillAlpha,
+                            onSearchPillBoundsChanged = onSearchPillBoundsChanged,
                             onQueryChange = onQueryChange,
                             onSubmit = onSubmitSearch,
+                            onDeleteHistoryItem = onDeleteHistoryItem,
+                            onClearHistory = onClearHistory,
+                            onFavoriteButtonClick = onFavoriteButtonClick,
                             onNewTab = onNewTab,
                             onOpenTabs = onToggleTabs,
                             onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
                             onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
+                            onOpenDownloads = onOpenDownloads,
+                            onTranslatePage = onTranslatePage,
+                            onOpenSettings = onOpenSettings,
                             onCycleTheme = onCycleTheme,
                         )
                     }
 
-                    DockMode.LIBRARY -> {
+                    DockVisualState.LIBRARY -> {
                         LibraryPanelContent(
                             section = state.librarySection,
                             bookmarks = state.bookmarks,
@@ -358,12 +654,24 @@ fun MorphingDock(
                         )
                     }
 
-                    DockMode.MENU -> {
+                    DockVisualState.DOWNLOADS -> {
+                        DownloadsPanelContent(
+                            downloads = state.downloads,
+                            hapticsEnabled = hapticsEnabled,
+                            dragHandleModifier = dismissDragModifier,
+                            onDeleteDownload = onDeleteDownload,
+                            onClearDownloads = onClearDownloads,
+                            onDismiss = onDismiss,
+                        )
+                    }
+
+                    DockVisualState.MENU -> {
                         MenuPanelContent(
                             tab = activeTab,
                             isBookmarked = state.isCurrentUrlBookmarked,
                             themeMode = state.themeMode,
                             searchEngine = state.searchEngine,
+                            hapticsEnabled = hapticsEnabled,
                             dragHandleModifier = dismissDragModifier,
                             onBack = onBack,
                             onForward = onForward,
@@ -371,14 +679,446 @@ fun MorphingDock(
                             onHome = onHome,
                             onNewTab = onNewTab,
                             onToggleBookmark = onToggleBookmark,
+                            onTogglePinTab = onTogglePinCurrentTab,
                             onToggleDesktopMode = onToggleDesktopMode,
+                            onTranslatePage = onTranslatePage,
                             onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
                             onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
+                            onOpenDownloads = onOpenDownloads,
+                            onOpenSettings = onOpenSettings,
                             onSelectTheme = onSelectTheme,
                             onSelectSearchEngine = onSelectSearchEngine,
                             onDismiss = onDismiss,
                         )
                     }
+                }
+            }
+        }
+
+        // Стационарная область касаний для кружка поиска
+        if (visualState == DockVisualState.ORB) {
+            val orbCd = stringResource(R.string.search_orb_cd)
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(targetRestX.roundToInt(), targetRestY.roundToInt()) }
+                    .size(orbSizeDp)
+                    .minimumInteractiveComponentSize()
+                    .semantics {
+                        contentDescription = orbCd
+                        onClick {
+                            currentOnDockPinStateChange(DockPinState.BAR)
+                            true
+                        }
+                    }
+                    .pointerInput(maxWidthPx, maxHeightPx) {
+                        val velocityTracker = VelocityTracker()
+                        detectDragGestures(
+                            onDragStart = {
+                                isOrbDragging = true
+                                velocityTracker.resetTracking()
+                                tick()
+                            },
+                            onDragEnd = {
+                                val velocity = velocityTracker.calculateVelocity()
+                                val visualX = restAnimX.value + orbDragDeltaX
+                                val visualY = restAnimY.value + orbDragDeltaY
+                                val finalCx = maxWidthPx / 2f + visualX
+                                val finalCy = (maxHeightPx - orbPx / 2f) + visualY
+
+                                val clampedYFraction = (finalCy / maxHeightPx.coerceAtLeast(1f)).coerceIn(0.16f, 0.90f)
+                                val clampedXFraction = (finalCx / maxWidthPx.coerceAtLeast(1f)).coerceIn(0.08f, 0.92f)
+
+                                val snapLeft = velocity.x < -360f || finalCx < maxWidthPx * 0.28f
+                                val snapRight = velocity.x > 360f || finalCx > maxWidthPx * 0.72f
+
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    restAnimX.snapTo(visualX)
+                                    restAnimY.snapTo(visualY)
+                                }
+                                orbDragDeltaX = 0f
+                                orbDragDeltaY = 0f
+                                isOrbDragging = false
+                                orbYFraction = clampedYFraction
+
+                                when {
+                                    snapLeft -> {
+                                        if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        currentOnDockPinStateChange(DockPinState.EDGE_LEFT)
+                                    }
+                                    snapRight -> {
+                                        if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        currentOnDockPinStateChange(DockPinState.EDGE_RIGHT)
+                                    }
+                                    else -> {
+                                        orbXFraction = clampedXFraction
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                val visualX = restAnimX.value + orbDragDeltaX
+                                val visualY = restAnimY.value + orbDragDeltaY
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    restAnimX.snapTo(visualX)
+                                    restAnimY.snapTo(visualY)
+                                }
+                                orbDragDeltaX = 0f
+                                orbDragDeltaY = 0f
+                                isOrbDragging = false
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                orbDragDeltaX += dragAmount.x
+                                orbDragDeltaY += dragAmount.y
+                            },
+                        )
+                    }
+                    .clickable(
+                        interactionSource = orbInteraction,
+                        indication = null,
+                        onClick = {
+                            tick()
+                            currentOnDockPinStateChange(DockPinState.BAR)
+                        },
+                    ),
+            )
+        }
+
+        // Стационарная область касаний для закладки у края
+        if (visualState == DockVisualState.EDGE_LEFT || visualState == DockVisualState.EDGE_RIGHT) {
+            val isLeft = visualState == DockVisualState.EDGE_LEFT
+            val edgeCd = stringResource(R.string.edge_bookmark_cd)
+            val touchAdjustX = if (isLeft) with(density) { 9.dp.toPx() } else -with(density) { 9.dp.toPx() }
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset((targetRestX + touchAdjustX).roundToInt(), targetRestY.roundToInt()) }
+                    .width(48.dp)
+                    .height(96.dp)
+                    .semantics {
+                        contentDescription = edgeCd
+                        onClick {
+                            currentOnDockPinStateChange(DockPinState.BAR)
+                            true
+                        }
+                    }
+                    .pointerInput(isLeft) {
+                        val velocityTracker = VelocityTracker()
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                isEdgePulling = true
+                                velocityTracker.resetTracking()
+                                tick()
+                            },
+                            onDragEnd = {
+                                val velocity = velocityTracker.calculateVelocity().x
+                                val pulledOut = if (isLeft) edgePullDeltaX else -edgePullDeltaX
+                                val flingOut = if (isLeft) velocity > 320f else velocity < -320f
+                                val shouldRestore = pulledOut >= edgeRestoreThresholdPx || flingOut
+                                isEdgePulling = false
+                                edgePullDeltaX = 0f
+                                if (shouldRestore) {
+                                    tick()
+                                    currentOnDockPinStateChange(DockPinState.BAR)
+                                }
+                            },
+                            onDragCancel = {
+                                isEdgePulling = false
+                                edgePullDeltaX = 0f
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                val next = edgePullDeltaX + dragAmount
+                                edgePullDeltaX = if (isLeft) {
+                                    next.coerceIn(0f, edgeRestoreThresholdPx * 2.2f)
+                                } else {
+                                    next.coerceIn(-edgeRestoreThresholdPx * 2.2f, 0f)
+                                }
+                            },
+                        )
+                    }
+                    .clickable(
+                        interactionSource = edgeInteraction,
+                        indication = null,
+                        onClick = {
+                            tick()
+                            currentOnDockPinStateChange(DockPinState.BAR)
+                        },
+                    ),
+            )
+        }
+
+        // Левая персонализируемая кнопка главного экрана (по умолчанию — Настройки)
+        HomeSideShortcutButton(
+            visible = visualState == DockVisualState.HOME_PLUS,
+            shortcut = settings.homeLeftButton,
+            tabsCount = state.tabs.size,
+            pinnedCount = state.pinnedTabs.size,
+            tabsPullProgress = tabsPullProgress,
+            pinnedPullProgress = pinnedPullProgress,
+            settingsPullProgress = settingsPullProgress,
+            bounceScale = if (settings.homeLeftButton == HomeShortcut.RECENT_TABS) tabsButtonBounceScale else 1f,
+            hapticsEnabled = hapticsEnabled,
+            alignment = Alignment.BottomStart,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 22.dp),
+            testTag = "home_left_shortcut_button",
+            onPositioned = { bounds ->
+                val center = bounds.center
+                when (settings.homeLeftButton) {
+                    HomeShortcut.SETTINGS -> {
+                        onSettingsButtonPositioned(center)
+                        onSettingsButtonBoundsChanged(bounds)
+                    }
+                    HomeShortcut.RECENT_TABS -> {
+                        onTabsButtonPositioned(center)
+                        onTabsButtonBoundsChanged(bounds)
+                    }
+                    HomeShortcut.PINNED_TABS -> onPinnedButtonPositioned(center)
+                    else -> {}
+                }
+            },
+            onDragDelta = { delta ->
+                when (settings.homeLeftButton) {
+                    HomeShortcut.SETTINGS -> onSettingsDragDelta(delta)
+                    HomeShortcut.RECENT_TABS -> onTabsDragDelta(delta)
+                    HomeShortcut.PINNED_TABS -> onPinnedDragDelta(delta)
+                    else -> {}
+                }
+            },
+            onDragEnd = { velocityY ->
+                when (settings.homeLeftButton) {
+                    HomeShortcut.SETTINGS -> onSettingsDragEnd(velocityY)
+                    HomeShortcut.RECENT_TABS -> onTabsDragEnd(velocityY)
+                    HomeShortcut.PINNED_TABS -> onPinnedDragEnd(velocityY)
+                    else -> {}
+                }
+            },
+            onClick = {
+                tick()
+                when (settings.homeLeftButton) {
+                    HomeShortcut.SETTINGS -> onOpenSettings()
+                    HomeShortcut.RECENT_TABS -> onToggleTabs()
+                    HomeShortcut.PINNED_TABS -> onTogglePinnedTabs()
+                    HomeShortcut.BOOKMARKS -> onOpenLibrary(LibrarySection.BOOKMARKS)
+                    HomeShortcut.DOWNLOADS -> onOpenDownloads()
+                    HomeShortcut.HISTORY -> onOpenLibrary(LibrarySection.HISTORY)
+                }
+            },
+        )
+
+        // Правая персонализируемая кнопка главного экрана (по умолчанию — Недавние вкладки)
+        HomeSideShortcutButton(
+            visible = visualState == DockVisualState.HOME_PLUS,
+            shortcut = settings.homeRightButton,
+            tabsCount = state.tabs.size,
+            pinnedCount = state.pinnedTabs.size,
+            tabsPullProgress = tabsPullProgress,
+            pinnedPullProgress = pinnedPullProgress,
+            settingsPullProgress = settingsPullProgress,
+            bounceScale = if (settings.homeRightButton == HomeShortcut.RECENT_TABS) tabsButtonBounceScale else 1f,
+            hapticsEnabled = hapticsEnabled,
+            alignment = Alignment.BottomEnd,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 22.dp),
+            testTag = "home_right_shortcut_button",
+            onPositioned = { bounds ->
+                val center = bounds.center
+                when (settings.homeRightButton) {
+                    HomeShortcut.SETTINGS -> {
+                        onSettingsButtonPositioned(center)
+                        onSettingsButtonBoundsChanged(bounds)
+                    }
+                    HomeShortcut.RECENT_TABS -> {
+                        onTabsButtonPositioned(center)
+                        onTabsButtonBoundsChanged(bounds)
+                    }
+                    HomeShortcut.PINNED_TABS -> onPinnedButtonPositioned(center)
+                    else -> {}
+                }
+            },
+            onDragDelta = { delta ->
+                when (settings.homeRightButton) {
+                    HomeShortcut.SETTINGS -> onSettingsDragDelta(delta)
+                    HomeShortcut.RECENT_TABS -> onTabsDragDelta(delta)
+                    HomeShortcut.PINNED_TABS -> onPinnedDragDelta(delta)
+                    else -> {}
+                }
+            },
+            onDragEnd = { velocityY ->
+                when (settings.homeRightButton) {
+                    HomeShortcut.SETTINGS -> onSettingsDragEnd(velocityY)
+                    HomeShortcut.RECENT_TABS -> onTabsDragEnd(velocityY)
+                    HomeShortcut.PINNED_TABS -> onPinnedDragEnd(velocityY)
+                    else -> {}
+                }
+            },
+            onClick = {
+                tick()
+                when (settings.homeRightButton) {
+                    HomeShortcut.SETTINGS -> onOpenSettings()
+                    HomeShortcut.RECENT_TABS -> onToggleTabs()
+                    HomeShortcut.PINNED_TABS -> onTogglePinnedTabs()
+                    HomeShortcut.BOOKMARKS -> onOpenLibrary(LibrarySection.BOOKMARKS)
+                    HomeShortcut.DOWNLOADS -> onOpenDownloads()
+                    HomeShortcut.HISTORY -> onOpenLibrary(LibrarySection.HISTORY)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun HomeSideShortcutButton(
+    visible: Boolean,
+    shortcut: HomeShortcut,
+    tabsCount: Int,
+    pinnedCount: Int,
+    tabsPullProgress: Float,
+    pinnedPullProgress: Float,
+    settingsPullProgress: Float,
+    bounceScale: Float,
+    hapticsEnabled: Boolean,
+    alignment: Alignment,
+    testTag: String,
+    onPositioned: (Rect) -> Unit,
+    onDragDelta: (Float) -> Unit,
+    onDragEnd: (Float) -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    val interaction = remember { MutableInteractionSource() }
+
+    val activePull = when (shortcut) {
+        HomeShortcut.SETTINGS -> settingsPullProgress.coerceIn(0f, 1f)
+        HomeShortcut.RECENT_TABS -> tabsPullProgress.coerceIn(0f, 1f)
+        HomeShortcut.PINNED_TABS -> pinnedPullProgress.coerceIn(0f, 1f)
+        else -> 0f
+    }
+
+    val badgeCount = when (shortcut) {
+        HomeShortcut.RECENT_TABS -> if (tabsCount > 1) tabsCount else 0
+        HomeShortcut.PINNED_TABS -> pinnedCount
+        else -> 0
+    }
+
+    val iconVector = when (shortcut) {
+        HomeShortcut.SETTINGS -> Icons.Rounded.Settings
+        HomeShortcut.RECENT_TABS -> Icons.Rounded.FolderCopy
+        HomeShortcut.PINNED_TABS -> Icons.Rounded.PushPin
+        HomeShortcut.BOOKMARKS -> Icons.Rounded.Bookmark
+        HomeShortcut.DOWNLOADS -> Icons.Rounded.Download
+        HomeShortcut.HISTORY -> Icons.Rounded.History
+    }
+
+    val cdText = when (shortcut) {
+        HomeShortcut.SETTINGS -> stringResource(R.string.settings_title)
+        HomeShortcut.RECENT_TABS -> stringResource(R.string.folders_cd)
+        HomeShortcut.PINNED_TABS -> stringResource(R.string.pinned_tabs_cd)
+        HomeShortcut.BOOKMARKS -> stringResource(R.string.bookmarks_title)
+        HomeShortcut.DOWNLOADS -> stringResource(R.string.downloads_title)
+        HomeShortcut.HISTORY -> stringResource(R.string.history_title)
+    }
+
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(220)) + scaleIn(
+            initialScale = 0.72f,
+            animationSpec = EwMotion.SpatialSpringFloat,
+        ),
+        exit = fadeOut(animationSpec = tween(130)) + scaleOut(
+            targetScale = 0.78f,
+            animationSpec = tween(130),
+        ),
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached && visible) {
+                        onPositioned(coords.boundsInRoot())
+                    }
+                }
+                .graphicsLayer {
+                    // Мягкая передача: кнопка плавно уходит, отдавая свой силуэт растущей карточке
+                    translationY = -activePull * 10f
+                    val scale = (1f - activePull * 0.14f) * bounceScale
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = (1f - activePull * 2.1f).coerceIn(0f, 1f)
+                }
+                .ewPressScale(interaction, pressedScale = 0.88f)
+                .then(
+                    if (shortcut.supportsPullMorph) {
+                        Modifier.pointerInput(shortcut) {
+                            val velocityTracker = VelocityTracker()
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    velocityTracker.resetTracking()
+                                    if (hapticsEnabled) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
+                                },
+                                onDragEnd = { onDragEnd(velocityTracker.calculateVelocity().y) },
+                                onDragCancel = { onDragEnd(0f) },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    onDragDelta(dragAmount)
+                                },
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = onClick,
+                )
+                .testTag(testTag),
+            contentAlignment = alignment,
+        ) {
+            NaturalBlurSurface(
+                shape = CircleShape,
+                elevation = NaturalBlurElevation.Primary,
+                modifier = Modifier.size(58.dp),
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = iconVector,
+                        contentDescription = cdText,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            if (badgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 2.dp, end = 2.dp)
+                        .size(19.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (badgeCount > 9) "9+" else badgeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
                 }
             }
         }

@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurSurface
+import com.example.core.model.BrowserSettings
 import com.example.core.model.BrowserTab
 import com.example.core.motion.EwMotion
 import com.example.core.motion.ewPressScale
@@ -56,10 +57,12 @@ import com.example.ui.theme.EwShapes
 @Composable
 fun BrowserScreen(
     tab: BrowserTab,
+    settings: BrowserSettings,
     pool: ChromiumWebViewPool,
     pendingCommand: EngineCommand?,
     onCommandHandled: () -> Unit,
     onRetry: () -> Unit,
+    isDockVisible: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val animatedProgress by animateFloatAsState(
@@ -74,6 +77,12 @@ fun BrowserScreen(
         label = "browser_progress_height",
     )
 
+    val bottomDockPadding by animateDpAsState(
+        targetValue = if (isDockVisible) 80.dp else 0.dp,
+        animationSpec = EwMotion.SpatialSpringDp,
+        label = "browser_bottom_dock_padding",
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -84,13 +93,14 @@ fun BrowserScreen(
             tabId = tab.id,
             url = tab.url,
             isDesktopMode = tab.isDesktopMode,
+            settings = settings,
             pool = pool,
             pendingCommand = pendingCommand,
             onCommandHandled = onCommandHandled,
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding()
-                .padding(bottom = 80.dp),
+                .padding(bottom = bottomDockPadding.coerceAtLeast(0.dp)),
         )
 
         // Минималистичная полоса загрузки сверху с мягким появлением/схлопыванием

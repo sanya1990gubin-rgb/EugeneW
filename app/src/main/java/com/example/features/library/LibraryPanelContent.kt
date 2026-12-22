@@ -4,6 +4,7 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -36,18 +37,22 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -67,6 +72,7 @@ import com.example.ui.theme.EwShapes
 
 /**
  * Содержимое Закладок и Истории внутри единого морфирующегося [MorphingDock].
+ * В истории доступна очистка одной кнопкой и смахивание любого отдельного запроса в сторону.
  */
 @Composable
 fun LibraryPanelContent(
@@ -224,31 +230,51 @@ fun LibraryPanelContent(
                         )
                     } else {
                         Column(modifier = Modifier.fillMaxSize()) {
+                            // Кнопка очистки всей истории в одно нажатие
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
+                                Text(
+                                    text = "${history.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
                                 val clearAllInteraction = remember { MutableInteractionSource() }
-                                TextButton(
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        onClearHistory()
-                                    },
-                                    interactionSource = clearAllInteraction,
+                                Row(
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .ewPressScale(clearAllInteraction, pressedScale = 0.92f)
+                                        .height(38.dp)
+                                        .clip(EwShapes.Pill)
+                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                        .clickable(
+                                            interactionSource = clearAllInteraction,
+                                            indication = null,
+                                            onClick = {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                onClearHistory()
+                                            },
+                                        )
+                                        .padding(horizontal = 14.dp)
                                         .testTag("clear_history_button"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteOutline,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = MaterialTheme.colorScheme.onSurface,
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = stringResource(R.string.clear_history),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface,
                                     )
                                 }
                             }
@@ -258,7 +284,7 @@ fun LibraryPanelContent(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 items(history, key = { it.id }) { item ->
-                                    LibraryItemRow(
+                                    SwipeToDeleteHistoryRow(
                                         icon = Icons.Rounded.Language,
                                         title = item.title,
                                         subtitle = item.displayDomain,
@@ -266,7 +292,7 @@ fun LibraryPanelContent(
                                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                             onOpenUrl(item.url)
                                         },
-                                        onDelete = {
+                                        onSwipeDelete = {
                                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                             onDeleteHistoryItem(item.id)
                                         },
@@ -279,6 +305,83 @@ fun LibraryPanelContent(
                 }
             }
         }
+    }
+}
+
+/**
+ * Переиспользуемая строка истории с плавным смахиванием в любую сторону для удаления одного запроса.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwipeToDeleteHistoryRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    onSwipeDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.StartToEnd || value == SwipeToDismissBoxValue.EndToStart) {
+                onSwipeDelete()
+                true
+            } else {
+                false
+            }
+        },
+        positionalThreshold = { totalDistance -> totalDistance * 0.34f },
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(EwShapes.Card),
+        backgroundContent = {
+            val isStart = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+            val isTriggered = dismissState.targetValue != SwipeToDismissBoxValue.Settled
+            val bgColor by animateColorAsState(
+                targetValue = if (isTriggered) {
+                    MaterialTheme.colorScheme.error.copy(alpha = 0.22f)
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                },
+                label = "swipe_delete_bg",
+            )
+            val iconScale by animateFloatAsState(
+                targetValue = if (isTriggered) 1.15f else 0.85f,
+                animationSpec = EwMotion.TactilePressSpring,
+                label = "swipe_delete_icon_scale",
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgColor)
+                    .padding(horizontal = 18.dp),
+                contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = stringResource(R.string.clear_cd),
+                    tint = if (isTriggered) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        },
+                )
+            }
+        },
+    ) {
+        LibraryItemRow(
+            icon = icon,
+            title = title,
+            subtitle = subtitle,
+            onClick = onClick,
+            onDelete = onSwipeDelete,
+        )
     }
 }
 
@@ -337,6 +440,7 @@ private fun LibraryItemRow(
             .minimumInteractiveComponentSize()
             .ewPressScale(rowInteraction, pressedScale = 0.97f)
             .clip(EwShapes.Card)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f))
             .clickable(
                 interactionSource = rowInteraction,
                 indication = null,

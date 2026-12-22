@@ -38,11 +38,15 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -58,6 +62,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,7 +79,7 @@ import com.example.ui.theme.EwShapes
 import kotlinx.coroutines.launch
 
 /**
- * Содержимое меню управления и настроек внутри единого морфирующегося [MorphingDock].
+ * Содержимое меню управления внутри единого морфирующегося [com.example.features.dock.MorphingDock].
  */
 @Composable
 fun MenuPanelContent(
@@ -82,6 +87,7 @@ fun MenuPanelContent(
     isBookmarked: Boolean,
     themeMode: ThemeMode,
     searchEngine: SearchEngine,
+    hapticsEnabled: Boolean,
     dragHandleModifier: Modifier,
     onBack: () -> Unit,
     onForward: () -> Unit,
@@ -89,9 +95,13 @@ fun MenuPanelContent(
     onHome: () -> Unit,
     onNewTab: () -> Unit,
     onToggleBookmark: () -> Unit,
+    onTogglePinTab: () -> Unit,
     onToggleDesktopMode: () -> Unit,
+    onTranslatePage: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenSettings: () -> Unit,
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectSearchEngine: (SearchEngine) -> Unit,
     onDismiss: () -> Unit,
@@ -102,6 +112,9 @@ fun MenuPanelContent(
     val scope = rememberCoroutineScope()
     val copiedMsg = stringResource(R.string.link_copied)
     val bookmarkBounce = remember { Animatable(1f) }
+    val tick = {
+        if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
 
     Column(
         modifier = modifier
@@ -109,7 +122,7 @@ fun MenuPanelContent(
             .then(dragHandleModifier)
             .verticalScroll(rememberScrollState())
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Верхний ряд навигации в одной пилюле
         NaturalBlurSurface(
@@ -131,7 +144,7 @@ fun MenuPanelContent(
                     cd = stringResource(R.string.back_cd),
                     enabled = tab.canGoBack,
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onBack()
                         onDismiss()
                     },
@@ -141,7 +154,7 @@ fun MenuPanelContent(
                     cd = stringResource(R.string.forward_cd),
                     enabled = tab.canGoForward,
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onForward()
                         onDismiss()
                     },
@@ -151,7 +164,7 @@ fun MenuPanelContent(
                     cd = if (tab.isLoading) stringResource(R.string.stop_cd) else stringResource(R.string.reload_cd),
                     enabled = !tab.isHome,
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onReloadOrStop()
                         onDismiss()
                     },
@@ -163,7 +176,7 @@ fun MenuPanelContent(
                     iconScale = bookmarkBounce.value,
                     animateIcon = true,
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         scope.launch {
                             bookmarkBounce.snapTo(0.72f)
                             bookmarkBounce.animateTo(1f, EwMotion.BounceSpringFloat)
@@ -176,21 +189,21 @@ fun MenuPanelContent(
                     cd = stringResource(R.string.home_cd),
                     enabled = true,
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onHome()
                     },
                 )
             }
         }
 
-        // Основные действия сеткой
+        // Основные разделы и функции сеткой
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DockMenuActionTile(
                     icon = Icons.Rounded.Add,
                     label = stringResource(R.string.new_tab),
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onNewTab()
                     },
                     modifier = Modifier.weight(1f),
@@ -199,7 +212,7 @@ fun MenuPanelContent(
                     icon = Icons.Rounded.Bookmark,
                     label = stringResource(R.string.bookmarks_title),
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onOpenBookmarks()
                     },
                     modifier = Modifier.weight(1f),
@@ -208,14 +221,70 @@ fun MenuPanelContent(
                     icon = Icons.Rounded.History,
                     label = stringResource(R.string.history_title),
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onOpenHistory()
                     },
                     modifier = Modifier.weight(1f),
                 )
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DockMenuActionTile(
+                    icon = Icons.Rounded.Download,
+                    label = stringResource(R.string.downloads_title),
+                    onClick = {
+                        tick()
+                        onOpenDownloads()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("menu_downloads_tile"),
+                )
+                DockMenuActionTile(
+                    icon = Icons.Rounded.Translate,
+                    label = if (tab.isTranslated) {
+                        stringResource(R.string.translate_original)
+                    } else {
+                        stringResource(R.string.translate_title)
+                    },
+                    enabled = !tab.isHome,
+                    onClick = {
+                        tick()
+                        onTranslatePage()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("menu_translate_tile"),
+                )
+                DockMenuActionTile(
+                    icon = Icons.Rounded.Settings,
+                    label = stringResource(R.string.settings_title),
+                    onClick = {
+                        tick()
+                        onOpenSettings()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("menu_settings_tile"),
+                )
+            }
             if (!tab.isHome) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DockMenuActionTile(
+                        icon = Icons.Rounded.PushPin,
+                        label = if (tab.isPinned) {
+                            stringResource(R.string.unpin_tab)
+                        } else {
+                            stringResource(R.string.pin_tab)
+                        },
+                        highlighted = tab.isPinned,
+                        onClick = {
+                            tick()
+                            onTogglePinTab()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("menu_pin_tab_tile"),
+                    )
                     DockMenuActionTile(
                         icon = if (tab.isDesktopMode) Icons.Rounded.PhoneAndroid else Icons.Rounded.DesktopWindows,
                         label = if (tab.isDesktopMode) {
@@ -224,7 +293,7 @@ fun MenuPanelContent(
                             stringResource(R.string.desktop_mode)
                         },
                         onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            tick()
                             onToggleDesktopMode()
                             onDismiss()
                         },
@@ -234,7 +303,7 @@ fun MenuPanelContent(
                         icon = Icons.Rounded.ContentCopy,
                         label = stringResource(R.string.copy_link),
                         onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            tick()
                             copyUrlToClipboard(context, tab.url)
                             Toast.makeText(context, copiedMsg, Toast.LENGTH_SHORT).show()
                             onDismiss()
@@ -245,7 +314,7 @@ fun MenuPanelContent(
                         icon = Icons.Rounded.Share,
                         label = stringResource(R.string.share_cd),
                         onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            tick()
                             sharePageUrl(context, tab.url, tab.title)
                             onDismiss()
                         },
@@ -271,7 +340,7 @@ fun MenuPanelContent(
                     label = stringResource(R.string.theme_system),
                     selected = themeMode == ThemeMode.SYSTEM,
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onSelectTheme(ThemeMode.SYSTEM)
                     },
                     modifier = Modifier.weight(1f),
@@ -280,7 +349,7 @@ fun MenuPanelContent(
                     label = stringResource(R.string.theme_light),
                     selected = themeMode == ThemeMode.LIGHT,
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onSelectTheme(ThemeMode.LIGHT)
                     },
                     modifier = Modifier.weight(1f),
@@ -289,7 +358,7 @@ fun MenuPanelContent(
                     label = stringResource(R.string.theme_dark),
                     selected = themeMode == ThemeMode.DARK,
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onSelectTheme(ThemeMode.DARK)
                     },
                     modifier = Modifier.weight(1f),
@@ -314,7 +383,7 @@ fun MenuPanelContent(
                         label = engine.displayName,
                         selected = engine == searchEngine,
                         onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            tick()
                             onSelectSearchEngine(engine)
                         },
                         modifier = Modifier.weight(1f),
@@ -396,34 +465,49 @@ private fun DockMenuActionTile(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    highlighted: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            highlighted -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 0.06f else 0.03f)
+        },
+        label = "menu_tile_bg",
+    )
+    val contentColor = when {
+        highlighted -> MaterialTheme.colorScheme.onPrimary
+        enabled -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+    }
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .ewPressScale(interactionSource, pressedScale = 0.92f)
+            .ewPressScale(interactionSource, pressedScale = 0.92f, enabled = enabled)
             .clip(EwShapes.Card)
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .background(bgColor)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                enabled = enabled,
                 onClick = onClick,
             )
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = 6.dp, vertical = 11.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = contentColor,
             modifier = Modifier.size(20.dp),
         )
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

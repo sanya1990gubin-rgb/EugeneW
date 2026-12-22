@@ -2,6 +2,9 @@ package com.example.features.browser
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -11,13 +14,17 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,11 +42,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
@@ -47,6 +58,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,31 +69,46 @@ import com.example.core.blur.NaturalBlurSurface
 import com.example.core.model.BrowserTab
 import com.example.core.motion.ewPressScale
 import com.example.ui.theme.EwShapes
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
- * Компактное содержимое нижнего дока внутри единого [MorphingDock].
- * Кнопка вкладок поддерживает живое перетаскивание вверх (следит за пальцем)
- * для морфинга в прямоугольник вкладок прямо над доком.
+ * Компактное содержимое нижнего дока внутри единого [com.example.features.dock.MorphingDock].
  */
 @Composable
 fun BrowserDockBarContent(
     tab: BrowserTab,
     tabsCount: Int,
     tabsPullProgress: Float,
+    tabsButtonBounceScale: Float = 1f,
+    urlPillAlpha: Float = 1f,
+    holdToHideEnabled: Boolean = true,
+    hapticsEnabled: Boolean = true,
+    onUrlPillBoundsChanged: (Rect) -> Unit = {},
     onTabsButtonPositioned: (Offset) -> Unit,
     onTabsDragDelta: (Float) -> Unit,
-    onTabsDragEnd: () -> Unit,
+    onTabsDragEnd: (velocityY: Float) -> Unit,
     onBack: () -> Unit,
     onUrlBarClick: () -> Unit,
+    onHoldToOrb: () -> Unit,
     onTabsClick: () -> Unit,
     onMenuClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val backInteraction = remember { MutableInteractionSource() }
     val urlInteraction = remember { MutableInteractionSource() }
     val tabsInteraction = remember { MutableInteractionSource() }
     val menuInteraction = remember { MutableInteractionSource() }
+
+    val holdProgress = remember { Animatable(0f) }
+    val currentOnUrlBarClick by rememberUpdatedState(onUrlBarClick)
+    val currentOnHoldToOrb by rememberUpdatedState(onHoldToOrb)
+    val currentHoldEnabled by rememberUpdatedState(holdToHideEnabled)
+    val tick = {
+        if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
 
     val clampedPull = tabsPullProgress.coerceIn(0f, 1f)
     val isTabsExpanded = clampedPull > 0.55f
@@ -94,7 +122,7 @@ fun BrowserDockBarContent(
     ) {
         IconButton(
             onClick = {
-                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                tick()
                 onBack()
             },
             enabled = tab.canGoBack,
@@ -115,7 +143,7 @@ fun BrowserDockBarContent(
             )
         }
 
-        // Центральная пилюля адреса сайта
+        // Центральная пилюля адреса сайта: нажатие — поиск, удержание 1 сек — кружок поиска
         NaturalBlurSurface(
             shape = EwShapes.Pill,
             elevation = NaturalBlurElevation.Nested,
@@ -123,55 +151,129 @@ fun BrowserDockBarContent(
                 .weight(1f)
                 .height(44.dp)
                 .minimumInteractiveComponentSize()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        onUrlPillBoundsChanged(coords.boundsInRoot())
+                    }
+                }
+                .graphicsLayer {
+                    alpha = urlPillAlpha
+                    val pressScale = 1f - holdProgress.value * 0.065f
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
                 .ewPressScale(urlInteraction, pressedScale = 0.96f)
-                .clickable(
-                    interactionSource = urlInteraction,
-                    indication = null,
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        onUrlBarClick()
-                    },
-                )
+                .semantics {
+                    onClick {
+                        currentOnUrlBarClick()
+                        true
+                    }
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val downPos = down.position
+                        var triggeredHold = false
+                        var cancelledByMove = false
+                        val touchSlop = viewConfiguration.touchSlop
+
+                        val holdJob = if (currentHoldEnabled) {
+                            scope.launch {
+                                delay(130L)
+                                holdProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = 870, easing = LinearEasing),
+                                )
+                                triggeredHold = true
+                                if (hapticsEnabled) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                }
+                                currentOnHoldToOrb()
+                            }
+                        } else {
+                            null
+                        }
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) {
+                                    break
+                                }
+                                if ((change.position - downPos).getDistance() > touchSlop) {
+                                    cancelledByMove = true
+                                    break
+                                }
+                            }
+                        } finally {
+                            holdJob?.cancel()
+                            if (!triggeredHold) {
+                                scope.launch {
+                                    holdProgress.animateTo(0f, tween(durationMillis = 160))
+                                }
+                                if (!cancelledByMove) {
+                                    tick()
+                                    currentOnUrlBarClick()
+                                }
+                            } else {
+                                scope.launch { holdProgress.snapTo(0f) }
+                            }
+                        }
+                    }
+                }
                 .testTag("browser_url_pill"),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                AnimatedContent(
-                    targetState = tab.isSecure,
-                    transitionSpec = {
-                        (fadeIn() + scaleIn(initialScale = 0.65f)).togetherWith(fadeOut() + scaleOut(targetScale = 0.65f))
-                    },
-                    label = "url_security_icon",
-                ) { secure ->
-                    Icon(
-                        imageVector = if (secure) Icons.Rounded.Lock else Icons.Rounded.Public,
-                        contentDescription = if (secure) {
-                            stringResource(R.string.secure_connection_cd)
-                        } else {
-                            stringResource(R.string.insecure_connection_cd)
-                        },
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp),
+            Box(modifier = Modifier.fillMaxSize()) {
+                val fill = holdProgress.value
+                if (fill > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(fraction = fill)
+                            .align(Alignment.Center)
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
                     )
                 }
-                Spacer(modifier = Modifier.width(6.dp))
-                AnimatedContent(
-                    targetState = tab.displayDomain.ifBlank { stringResource(R.string.search_placeholder) },
-                    transitionSpec = { fadeIn().togetherWith(fadeOut()) },
-                    label = "url_domain_text",
-                ) { domain ->
-                    Text(
-                        text = domain,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = tab.isSecure,
+                        transitionSpec = {
+                            (fadeIn() + scaleIn(initialScale = 0.65f)).togetherWith(fadeOut() + scaleOut(targetScale = 0.65f))
+                        },
+                        label = "url_security_icon",
+                    ) { secure ->
+                        Icon(
+                            imageVector = if (secure) Icons.Rounded.Lock else Icons.Rounded.Public,
+                            contentDescription = if (secure) {
+                                stringResource(R.string.secure_connection_cd)
+                            } else {
+                                stringResource(R.string.insecure_connection_cd)
+                            },
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    AnimatedContent(
+                        targetState = tab.displayDomain.ifBlank { stringResource(R.string.search_placeholder) },
+                        transitionSpec = { fadeIn().togetherWith(fadeOut()) },
+                        label = "url_domain_text",
+                    ) { domain ->
+                        Text(
+                            text = domain,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -185,18 +287,25 @@ fun BrowserDockBarContent(
                         onTabsButtonPositioned(coords.boundsInRoot().center)
                     }
                 }
+                .graphicsLayer {
+                    scaleX = tabsButtonBounceScale
+                    scaleY = tabsButtonBounceScale
+                }
                 .ewPressScale(tabsInteraction, pressedScale = 0.85f)
                 .size(48.dp)
                 .clip(EwShapes.Pill)
                 .pointerInput(Unit) {
+                    val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                     detectVerticalDragGestures(
                         onDragStart = {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            velocityTracker.resetTracking()
+                            tick()
                         },
-                        onDragEnd = { onTabsDragEnd() },
-                        onDragCancel = { onTabsDragEnd() },
+                        onDragEnd = { onTabsDragEnd(velocityTracker.calculateVelocity().y) },
+                        onDragCancel = { onTabsDragEnd(0f) },
                         onVerticalDrag = { change, dragAmount ->
                             change.consume()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
                             onTabsDragDelta(dragAmount)
                         },
                     )
@@ -205,7 +314,7 @@ fun BrowserDockBarContent(
                     interactionSource = tabsInteraction,
                     indication = null,
                     onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onTabsClick()
                     },
                 )
@@ -265,7 +374,7 @@ fun BrowserDockBarContent(
 
         IconButton(
             onClick = {
-                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                tick()
                 onMenuClick()
             },
             interactionSource = menuInteraction,

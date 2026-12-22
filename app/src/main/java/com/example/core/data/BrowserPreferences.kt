@@ -1,14 +1,28 @@
 package com.example.core.data
 
 import android.content.Context
+import com.example.core.model.BrowserSettings
+import com.example.core.model.BrowserTab
+import com.example.core.model.HomeShortcut
 import com.example.core.model.SearchEngine
 import com.example.core.model.ThemeMode
+import com.example.core.model.TranslateLanguage
+import com.example.core.security.BrowserSecurity
+import com.example.widget.SearchBarWidgetProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class SavedTabsSession(
+    val tabs: List<BrowserTab>,
+    val activeTabId: String,
+)
 
 class BrowserPreferences(context: Context) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _themeMode = MutableStateFlow(ThemeMode.fromStorage(prefs.getString(KEY_THEME, null)))
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
@@ -18,9 +32,42 @@ class BrowserPreferences(context: Context) {
     )
     val searchEngine: StateFlow<SearchEngine> = _searchEngine.asStateFlow()
 
+    private val _settings = MutableStateFlow(loadSettings())
+    val settings: StateFlow<BrowserSettings> = _settings.asStateFlow()
+
+    private val _tutorialCompleted = MutableStateFlow(prefs.getBoolean(KEY_TUTORIAL_COMPLETED, false))
+    val tutorialCompleted: StateFlow<Boolean> = _tutorialCompleted.asStateFlow()
+
+    private fun loadSettings(): BrowserSettings = BrowserSettings(
+        javaScriptEnabled = prefs.getBoolean(KEY_JS_ENABLED, true),
+        saveHistory = prefs.getBoolean(KEY_SAVE_HISTORY, true),
+        thirdPartyCookies = prefs.getBoolean(KEY_THIRD_PARTY_COOKIES, false),
+        zoomEnabled = prefs.getBoolean(KEY_ZOOM_ENABLED, true),
+        desktopByDefault = prefs.getBoolean(KEY_DESKTOP_DEFAULT, false),
+        hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
+        particleAnimationsEnabled = prefs.getBoolean(KEY_PARTICLES, true),
+        holdToHideDockEnabled = prefs.getBoolean(KEY_HOLD_HIDE_DOCK, true),
+        immersiveCardsEnabled = prefs.getBoolean(KEY_IMMERSIVE_CARDS, true),
+        httpsOnlyMode = prefs.getBoolean(KEY_HTTPS_ONLY, true),
+        safeBrowsingEnabled = prefs.getBoolean(KEY_SAFE_BROWSING, true),
+        blockPopups = prefs.getBoolean(KEY_BLOCK_POPUPS, true),
+        privacyScreenShield = prefs.getBoolean(KEY_SCREEN_SHIELD, false),
+        lowEndDeviceMode = prefs.getBoolean(KEY_LOW_END_MODE, false),
+        homeLeftButton = HomeShortcut.fromStorage(
+            prefs.getString(KEY_HOME_LEFT, null),
+            fallback = HomeShortcut.SETTINGS,
+        ),
+        homeRightButton = HomeShortcut.fromStorage(
+            prefs.getString(KEY_HOME_RIGHT, null),
+            fallback = HomeShortcut.RECENT_TABS,
+        ),
+        translateLanguage = TranslateLanguage.fromStorage(prefs.getString(KEY_TRANSLATE_LANG, null)),
+    )
+
     fun setThemeMode(mode: ThemeMode) {
         _themeMode.value = mode
         prefs.edit().putString(KEY_THEME, mode.storageValue).apply()
+        SearchBarWidgetProvider.updateAllWidgets(appContext)
     }
 
     fun setSearchEngine(engine: SearchEngine) {
@@ -28,9 +75,144 @@ class BrowserPreferences(context: Context) {
         prefs.edit().putString(KEY_SEARCH_ENGINE, engine.storageValue).apply()
     }
 
+    fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
+        val prev = _settings.value
+        val next = transform(prev)
+        _settings.value = next
+        prefs.edit()
+            .putBoolean(KEY_JS_ENABLED, next.javaScriptEnabled)
+            .putBoolean(KEY_SAVE_HISTORY, next.saveHistory)
+            .putBoolean(KEY_THIRD_PARTY_COOKIES, next.thirdPartyCookies)
+            .putBoolean(KEY_ZOOM_ENABLED, next.zoomEnabled)
+            .putBoolean(KEY_DESKTOP_DEFAULT, next.desktopByDefault)
+            .putBoolean(KEY_HAPTICS, next.hapticsEnabled)
+            .putBoolean(KEY_PARTICLES, next.particleAnimationsEnabled)
+            .putBoolean(KEY_HOLD_HIDE_DOCK, next.holdToHideDockEnabled)
+            .putBoolean(KEY_IMMERSIVE_CARDS, next.immersiveCardsEnabled)
+            .putBoolean(KEY_HTTPS_ONLY, next.httpsOnlyMode)
+            .putBoolean(KEY_SAFE_BROWSING, next.safeBrowsingEnabled)
+            .putBoolean(KEY_BLOCK_POPUPS, next.blockPopups)
+            .putBoolean(KEY_SCREEN_SHIELD, next.privacyScreenShield)
+            .putBoolean(KEY_LOW_END_MODE, next.lowEndDeviceMode)
+            .putString(KEY_HOME_LEFT, next.homeLeftButton.storageValue)
+            .putString(KEY_HOME_RIGHT, next.homeRightButton.storageValue)
+            .putString(KEY_TRANSLATE_LANG, next.translateLanguage.code)
+            .apply()
+        if (prev.lowEndDeviceMode != next.lowEndDeviceMode) {
+            SearchBarWidgetProvider.updateAllWidgets(appContext)
+        }
+    }
+
+    fun setTutorialCompleted(completed: Boolean) {
+        _tutorialCompleted.value = completed
+        prefs.edit().putBoolean(KEY_TUTORIAL_COMPLETED, completed).apply()
+    }
+
+    fun saveTabsSession(tabs: List<BrowserTab>, activeTabId: String) {
+        if (tabs.isEmpty()) return
+        val maxTabs = 30
+        val toSave = if (tabs.size <= maxTabs) {
+            tabs
+        } else {
+            val active = tabs.firstOrNull { it.id == activeTabId }
+            val pinned = tabs.filter { it.isPinned && it.id != activeTabId }
+            val others = tabs.filter { !it.isPinned && it.id != activeTabId }
+            val budgetForOthers = (maxTabs - pinned.size - (if (active != null) 1 else 0)).coerceAtLeast(0)
+            val keptIds = buildSet {
+                pinned.forEach { add(it.id) }
+                others.takeLast(budgetForOthers).forEach { add(it.id) }
+                if (active != null) add(active.id)
+            }
+            tabs.filter { it.id in keptIds }
+        }
+
+        val jsonArray = JSONArray()
+        toSave.forEach { tab ->
+            val obj = JSONObject().apply {
+                put("id", tab.id)
+                put("url", tab.url)
+                put("title", tab.title)
+                put("desktop", tab.isDesktopMode)
+                put("pinned", tab.isPinned)
+                put("secure", tab.isSecure)
+            }
+            jsonArray.put(obj)
+        }
+
+        val validActiveId = if (toSave.any { it.id == activeTabId }) activeTabId else toSave.last().id
+        prefs.edit()
+            .putString(KEY_SAVED_TABS_JSON, jsonArray.toString())
+            .putString(KEY_LAST_ACTIVE_TAB_ID, validActiveId)
+            .apply()
+    }
+
+    fun loadTabsSession(): SavedTabsSession? {
+        val raw = prefs.getString(KEY_SAVED_TABS_JSON, null) ?: return null
+        if (raw.isBlank()) return null
+        val httpsOnly = _settings.value.httpsOnlyMode
+        return try {
+            val array = JSONArray(raw)
+            val restored = buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val rawUrl = obj.optString("url", "")
+                    val safeUrl = if (rawUrl.isBlank()) {
+                        ""
+                    } else {
+                        BrowserSecurity.sanitizeAndUpgradeUrl(rawUrl, httpsOnly = httpsOnly) ?: continue
+                    }
+                    val title = obj.optString("title", "")
+                    val desktop = obj.optBoolean("desktop", _settings.value.desktopByDefault)
+                    val pinned = obj.optBoolean("pinned", false)
+                    val secure = if (safeUrl.isBlank()) false else safeUrl.startsWith("https://")
+                    add(
+                        BrowserTab(
+                            id = id,
+                            url = safeUrl,
+                            title = title,
+                            isLoading = false,
+                            progress = 0f,
+                            isSecure = secure,
+                            isDesktopMode = desktop,
+                            isPinned = pinned,
+                        ),
+                    )
+                }
+            }
+            if (restored.isEmpty()) return null
+            val savedActiveId = prefs.getString(KEY_LAST_ACTIVE_TAB_ID, null)
+            val resolvedActiveId = restored.firstOrNull { it.id == savedActiveId }?.id
+                ?: restored.last().id
+            SavedTabsSession(tabs = restored, activeTabId = resolvedActiveId)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private companion object {
         const val PREFS_NAME = "eugenew_browser_prefs"
         const val KEY_THEME = "theme_mode"
         const val KEY_SEARCH_ENGINE = "search_engine"
+        const val KEY_JS_ENABLED = "js_enabled"
+        const val KEY_SAVE_HISTORY = "save_history"
+        const val KEY_THIRD_PARTY_COOKIES = "third_party_cookies"
+        const val KEY_ZOOM_ENABLED = "zoom_enabled"
+        const val KEY_DESKTOP_DEFAULT = "desktop_default"
+        const val KEY_HAPTICS = "haptics_enabled"
+        const val KEY_PARTICLES = "particles_enabled"
+        const val KEY_HOLD_HIDE_DOCK = "hold_hide_dock"
+        const val KEY_IMMERSIVE_CARDS = "immersive_cards"
+        const val KEY_HTTPS_ONLY = "https_only"
+        const val KEY_SAFE_BROWSING = "safe_browsing"
+        const val KEY_BLOCK_POPUPS = "block_popups"
+        const val KEY_SCREEN_SHIELD = "screen_shield"
+        const val KEY_LOW_END_MODE = "low_end_mode"
+        const val KEY_HOME_LEFT = "home_left_shortcut"
+        const val KEY_HOME_RIGHT = "home_right_shortcut"
+        const val KEY_TRANSLATE_LANG = "translate_lang"
+        const val KEY_SAVED_TABS_JSON = "saved_tabs_json"
+        const val KEY_LAST_ACTIVE_TAB_ID = "last_active_tab_id"
+        const val KEY_TUTORIAL_COMPLETED = "tutorial_completed"
     }
 }

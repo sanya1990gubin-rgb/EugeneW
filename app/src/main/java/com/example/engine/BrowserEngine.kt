@@ -1,6 +1,7 @@
 package com.example.engine
 
 import android.graphics.Bitmap
+import com.example.core.model.BrowserSettings
 
 /**
  * Модульный интерфейс движка браузера (сейчас реализован на Chromium / Android System WebView).
@@ -16,6 +17,13 @@ interface BrowserEngineCallbacks {
     fun onPageError(tabId: String, message: String)
     fun onVisitCommitted(url: String, title: String)
     fun onFaviconReceived(tabId: String, icon: Bitmap) {}
+    fun onDownloadStarted(
+        url: String,
+        fileName: String,
+        mimeType: String,
+        contentLength: Long,
+        systemDownloadId: Long,
+    ) {}
 }
 
 sealed interface EngineCommand {
@@ -25,5 +33,7 @@ sealed interface EngineCommand {
     data class Reload(val tabId: String, val nonce: Long = System.nanoTime()) : EngineCommand
     data class Stop(val tabId: String, val nonce: Long = System.nanoTime()) : EngineCommand
     data class SetDesktopMode(val tabId: String, val enabled: Boolean, val nonce: Long = System.nanoTime()) : EngineCommand
+    data class ApplySettings(val settings: BrowserSettings, val nonce: Long = System.nanoTime()) : EngineCommand
+    data class ClearSiteData(val nonce: Long = System.nanoTime()) : EngineCommand
     data class DestroyTab(val tabId: String, val nonce: Long = System.nanoTime()) : EngineCommand
 }

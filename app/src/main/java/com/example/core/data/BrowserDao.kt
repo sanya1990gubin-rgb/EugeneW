@@ -31,4 +31,16 @@ interface BrowserDao {
 
     @Query("DELETE FROM bookmarks WHERE url = :url")
     suspend fun deleteBookmarkByUrl(url: String)
+
+    @Query("SELECT * FROM downloads ORDER BY createdAt DESC LIMIT 100")
+    fun observeDownloads(): Flow<List<DownloadEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDownload(download: DownloadEntity)
+
+    @Query("DELETE FROM downloads WHERE id = :id")
+    suspend fun deleteDownloadById(id: Long)
+
+    @Query("DELETE FROM downloads")
+    suspend fun clearDownloads()
 }

@@ -55,6 +55,16 @@ object EwMotion {
         dampingRatio = 0.80f,
         stiffness = 360f,
     )
+
+    val PullMorphOpenSpring: SpringSpec<Float> = spring(
+        dampingRatio = 0.76f,
+        stiffness = 320f,
+    )
+
+    val PullMorphCloseSpring: SpringSpec<Float> = spring(
+        dampingRatio = 0.88f,
+        stiffness = 460f,
+    )
 }
 
 /**

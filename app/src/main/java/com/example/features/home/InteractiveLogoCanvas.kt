@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -51,21 +50,18 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.blur.NaturalBlurDefaults
 import com.example.core.motion.EwMotion
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /**
  * Первый экран запуска EugeneW brauzer:
  * минималистичный холст с интерактивным логотипом EW по центру.
- * Поддерживает мягкое появление, еле заметное дыхание в покое,
- * перетаскивание с наклоном и пружинным возвратом, squash-and-stretch нажатие
- * и вращение с подпрыгиванием по двойному тапу с системной виброотдачей.
+ * Слой жестов зафиксирован на месте (без сдвига координат под пальцем),
+ * поэтому перетаскивание синхронно следует за пальцем 1:1 без задержек и рывков.
  */
 @Composable
 fun InteractiveLogoCanvas(
@@ -76,12 +72,16 @@ fun InteractiveLogoCanvas(
     val isDark = NaturalBlurDefaults.isSurfaceDark()
 
     val entranceProgress = remember { Animatable(0f) }
-    val offsetX = remember { Animatable(0f) }
-    val offsetY = remember { Animatable(0f) }
     val squashX = remember { Animatable(1f) }
     val squashY = remember { Animatable(1f) }
     val hopY = remember { Animatable(0f) }
     val spinAngle = remember { Animatable(0f) }
+
+    // Синхронное смещение во время драга (0-кадровая задержка) + плавный пружинный возврат
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val returnX = remember { Animatable(0f) }
+    val returnY = remember { Animatable(0f) }
 
     var isDragging by remember { mutableStateOf(false) }
     var dragTilt by remember { mutableFloatStateOf(0f) }
@@ -111,7 +111,7 @@ fun InteractiveLogoCanvas(
     )
 
     val dragScale by animateFloatAsState(
-        targetValue = if (isDragging) 1.09f else 1f,
+        targetValue = if (isDragging) 1.08f else 1f,
         animationSpec = EwMotion.TactilePressSpring,
         label = "ew_logo_drag_scale",
     )
@@ -120,7 +120,7 @@ fun InteractiveLogoCanvas(
         targetValue = if (isDragging) dragTilt else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow,
+            stiffness = Spring.StiffnessMedium,
         ),
         label = "ew_logo_drag_tilt",
     )
@@ -140,6 +140,37 @@ fun InteractiveLogoCanvas(
     val logoCd = stringResource(R.string.logo_content_description)
     val logoRes = if (isDark) R.drawable.ew_logo_light else R.drawable.ew_logo
 
+    val releaseToCenter: () -> Unit = {
+        val startX = dragX
+        val startY = dragY
+        isDragging = false
+        dragTilt = 0f
+        dragX = 0f
+        dragY = 0f
+        scope.launch {
+            launch {
+                returnX.snapTo(startX)
+                returnX.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.58f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+            launch {
+                returnY.snapTo(startY)
+                returnY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = 0.58f,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+            }
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -154,21 +185,11 @@ fun InteractiveLogoCanvas(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(bottom = 52.dp),
         ) {
+            // Неподвижный приёмник жестов — координаты pointerInput никогда не «убегают» под пальцем
             Box(
                 modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            x = offsetX.value.roundToInt(),
-                            y = (offsetY.value + hopY.value + idleFloatPx * idleActiveWeight).roundToInt(),
-                        )
-                    }
-                    .graphicsLayer {
-                        val entranceScale = 0.88f + 0.12f * entranceProgress.value
-                        alpha = entranceProgress.value.coerceIn(0f, 1f)
-                        scaleX = entranceScale * dragScale * squashX.value
-                        scaleY = entranceScale * dragScale * squashY.value
-                        rotationZ = animatedTilt + spinAngle.value
-                    }
+                    .width(logoWidth)
+                    .aspectRatio(964f / 560f)
                     .semantics {
                         contentDescription = logoCd
                         role = Role.Image
@@ -231,6 +252,13 @@ fun InteractiveLogoCanvas(
                     .pointerInput(Unit) {
                         detectDragGestures(
                             onDragStart = {
+                                // Если логотип ещё возвращался по пружине — подхватываем ровно с текущей позиции
+                                dragX = returnX.value
+                                dragY = returnY.value
+                                scope.launch {
+                                    returnX.stop()
+                                    returnY.stop()
+                                }
                                 isDragging = true
                                 val startHaptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                     HapticFeedbackConstants.GESTURE_START
@@ -239,54 +267,44 @@ fun InteractiveLogoCanvas(
                                 }
                                 view.performHapticFeedback(startHaptic)
                             },
-                            onDragCancel = {
-                                isDragging = false
-                                dragTilt = 0f
-                                scope.launch {
-                                    launch {
-                                        offsetX.animateTo(0f, EwMotion.SpatialSpringFloat)
-                                    }
-                                    launch {
-                                        offsetY.animateTo(0f, EwMotion.SpatialSpringFloat)
-                                    }
-                                }
-                            },
+                            onDragCancel = { releaseToCenter() },
                             onDragEnd = {
-                                isDragging = false
-                                dragTilt = 0f
                                 val endHaptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                     HapticFeedbackConstants.GESTURE_END
                                 } else {
                                     HapticFeedbackConstants.CLOCK_TICK
                                 }
                                 view.performHapticFeedback(endHaptic)
-                                scope.launch {
-                                    launch {
-                                        offsetX.animateTo(0f, spring(dampingRatio = 0.56f, stiffness = Spring.StiffnessMediumLow))
-                                    }
-                                    launch {
-                                        offsetY.animateTo(0f, spring(dampingRatio = 0.56f, stiffness = Spring.StiffnessMediumLow))
-                                    }
-                                }
+                                releaseToCenter()
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                dragTilt = (dragAmount.x * 0.45f).coerceIn(-12f, 12f)
-                                scope.launch {
-                                    offsetX.snapTo(offsetX.value + dragAmount.x)
-                                    offsetY.snapTo(offsetY.value + dragAmount.y)
-                                }
+                                // Синхронное обновление без coroutine-задержки: логотип идёт 1:1 за пальцем
+                                dragX += dragAmount.x
+                                dragY += dragAmount.y
+                                dragTilt = (dragAmount.x * 0.35f).coerceIn(-10f, 10f)
                             },
                         )
                     },
+                contentAlignment = Alignment.Center,
             ) {
                 Image(
                     painter = painterResource(id = logoRes),
                     contentDescription = logoCd,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .width(logoWidth)
-                        .aspectRatio(964f / 560f),
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val currentX = if (isDragging) dragX else returnX.value
+                            val currentY = if (isDragging) dragY else returnY.value
+                            translationX = currentX
+                            translationY = currentY + hopY.value + idleFloatPx * idleActiveWeight
+                            val entranceScale = 0.88f + 0.12f * entranceProgress.value
+                            alpha = entranceProgress.value.coerceIn(0f, 1f)
+                            scaleX = entranceScale * dragScale * squashX.value
+                            scaleY = entranceScale * dragScale * squashY.value
+                            rotationZ = animatedTilt + spinAngle.value
+                        },
                 )
             }
 

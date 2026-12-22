@@ -97,6 +97,14 @@ object NaturalBlurDefaults {
     }
 
     @Composable
+    fun solidContainerColor(
+        elevation: NaturalBlurElevation = NaturalBlurElevation.Primary,
+    ): Color = when (elevation) {
+        NaturalBlurElevation.Primary -> MaterialTheme.colorScheme.surfaceContainerHigh
+        NaturalBlurElevation.Nested -> MaterialTheme.colorScheme.surfaceContainerLowest
+    }
+
+    @Composable
     fun isSurfaceDark(): Boolean {
         val bg = MaterialTheme.colorScheme.background
         val luminance = 0.2126f * bg.red + 0.7152f * bg.green + 0.0722f * bg.blue
@@ -119,6 +127,7 @@ class NaturalBlurBackdropState(
 
 val LocalNaturalBlurBackdrop = compositionLocalOf<NaturalBlurBackdropState?> { null }
 val LocalNaturalBlurSpec = compositionLocalOf { NaturalBlurDefaults.Spec }
+val LocalBlurEnabled = compositionLocalOf { true }
 
 /**
  * Корневой контейнер экрана с единым натуральным блюром:
@@ -134,12 +143,13 @@ fun NaturalBlurHost(
     captureForPills: Boolean,
     modifier: Modifier = Modifier,
     externalBlurProgress: Float = 0f,
+    blurEnabled: Boolean = true,
     spec: NaturalBlurSpec = NaturalBlurDefaults.Spec,
     content: @Composable BoxScope.() -> Unit,
     overlayContent: @Composable BoxScope.() -> Unit,
 ) {
-    val canCaptureBackdrop = captureForPills && NaturalBlurDefaults.supportsHardwareBlur
-    val graphicsLayer = if (NaturalBlurDefaults.supportsHardwareBlur) rememberGraphicsLayer() else null
+    val canCaptureBackdrop = blurEnabled && captureForPills && NaturalBlurDefaults.supportsHardwareBlur
+    val graphicsLayer = if (blurEnabled && NaturalBlurDefaults.supportsHardwareBlur) rememberGraphicsLayer() else null
     val backdropState = remember(graphicsLayer) { NaturalBlurBackdropState(graphicsLayer) }
     backdropState.isBackdropCaptured = canCaptureBackdrop
     backdropState.isOverlayBlurActive = isOverlayActive || externalBlurProgress > 0.02f
@@ -156,12 +166,18 @@ fun NaturalBlurHost(
     )
 
     val effectiveBlurProgress = maxOf(overlayProgress, externalBlurProgress.coerceIn(0f, 1f))
-    val animatedBackdropBlur = spec.blurRadius * effectiveBlurProgress
-    val targetScrimAlpha = if (isDark) spec.darkScrimAlpha else spec.lightScrimAlpha
+    val animatedBackdropBlur = if (blurEnabled) spec.blurRadius * effectiveBlurProgress else 0.dp
+    val targetScrimAlpha = when {
+        !blurEnabled && isDark -> (spec.darkScrimAlpha + 0.14f).coerceAtMost(0.55f)
+        !blurEnabled -> (spec.lightScrimAlpha + 0.12f).coerceAtMost(0.32f)
+        isDark -> spec.darkScrimAlpha
+        else -> spec.lightScrimAlpha
+    }
 
     CompositionLocalProvider(
         LocalNaturalBlurBackdrop provides backdropState,
         LocalNaturalBlurSpec provides spec,
+        LocalBlurEnabled provides blurEnabled,
     ) {
         Box(modifier = modifier.fillMaxSize()) {
             val contentModifier = Modifier
@@ -189,7 +205,7 @@ fun NaturalBlurHost(
                     }
                 )
                 .then(
-                    if (NaturalBlurDefaults.supportsHardwareBlur && animatedBackdropBlur > 0.5.dp) {
+                    if (blurEnabled && NaturalBlurDefaults.supportsHardwareBlur && animatedBackdropBlur > 0.5.dp) {
                         Modifier.blur(
                             radius = animatedBackdropBlur,
                             edgeTreatment = BlurredEdgeTreatment.Rectangle,
@@ -241,12 +257,15 @@ fun NaturalBlurSurface(
 ) {
     val backdropState = LocalNaturalBlurBackdrop.current
     val spec = LocalNaturalBlurSpec.current
+    val blurEnabled = LocalBlurEnabled.current
     val density = LocalDensity.current
     val isDark = NaturalBlurDefaults.isSurfaceDark()
 
     // Избегаем двойного RenderEffect-прохода, когда весь фон уже размыт открытым оверлеем
+    // или когда включён режим для слабых устройств (полное отключение блюра)
     val useLiveLayerBlur =
-        elevation == NaturalBlurElevation.Primary &&
+        blurEnabled &&
+            elevation == NaturalBlurElevation.Primary &&
             NaturalBlurDefaults.supportsHardwareBlur &&
             backdropState?.layer != null &&
             backdropState.isBackdropCaptured &&
@@ -254,15 +273,19 @@ fun NaturalBlurSurface(
 
     val surfaceOrigin = remember { SurfaceOriginHolder() }
 
-    val resolvedTint = tintColor ?: NaturalBlurDefaults.containerColor(
-        elevation = elevation,
-        isDark = isDark,
-        hasLiveBackdrop = NaturalBlurDefaults.supportsHardwareBlur,
-    )
+    val resolvedTint = when {
+        tintColor != null -> if (blurEnabled) tintColor else tintColor.copy(alpha = 1f)
+        !blurEnabled -> NaturalBlurDefaults.solidContainerColor(elevation = elevation)
+        else -> NaturalBlurDefaults.containerColor(
+            elevation = elevation,
+            isDark = isDark,
+            hasLiveBackdrop = NaturalBlurDefaults.supportsHardwareBlur,
+        )
+    }
 
     val blurPx = with(density) { spec.surfaceBlurRadius.toPx().coerceAtLeast(1f) }
-    val memoizedBlurEffect = remember(blurPx) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val memoizedBlurEffect = remember(blurPx, blurEnabled) {
+        if (blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             android.graphics.RenderEffect
                 .createBlurEffect(
                     blurPx,

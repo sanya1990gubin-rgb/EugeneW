@@ -25,3 +25,17 @@ data class BookmarkEntity(
     val title: String,
     val createdAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(
+    tableName = "downloads",
+    indices = [Index(value = ["createdAt"])],
+)
+data class DownloadEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val url: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long = 0L,
+    val systemDownloadId: Long = -1L,
+    val createdAt: Long = System.currentTimeMillis(),
+)

@@ -1,17 +1,21 @@
 package com.example
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.data.BrowserPreferences
 import com.example.core.data.BrowserRepository
 import com.example.core.model.ActiveSheet
+import com.example.core.model.BrowserSettings
 import com.example.core.model.BrowserTab
 import com.example.core.model.BrowserUiState
 import com.example.core.model.LibrarySection
 import com.example.core.model.SearchEngine
 import com.example.core.model.ThemeMode
+import com.example.core.model.TranslateLanguage
+import com.example.core.model.TutorialStep
 import com.example.core.model.UrlResolver
 import com.example.engine.BrowserEngineCallbacks
 import com.example.engine.EngineCommand
@@ -26,14 +30,20 @@ class BrowserViewModel(
     private val preferences: BrowserPreferences,
 ) : ViewModel(), BrowserEngineCallbacks {
 
-    private val initialTab = BrowserTab()
+    private val restoredSession = preferences.loadTabsSession()
+
+    private val initialTab = BrowserTab(
+        isDesktopMode = preferences.settings.value.desktopByDefault,
+    )
 
     private val _uiState = MutableStateFlow(
         BrowserUiState(
-            tabs = listOf(initialTab),
-            activeTabId = initialTab.id,
+            tabs = restoredSession?.tabs ?: listOf(initialTab),
+            activeTabId = restoredSession?.activeTabId ?: initialTab.id,
             themeMode = preferences.themeMode.value,
             searchEngine = preferences.searchEngine.value,
+            settings = preferences.settings.value,
+            tutorialStep = if (!preferences.tutorialCompleted.value) TutorialStep.WELCOME else null,
         ),
     )
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
@@ -56,6 +66,11 @@ class BrowserViewModel(
             }
         }
         viewModelScope.launch {
+            repository.downloads.collect { items ->
+                _uiState.update { it.copy(downloads = items) }
+            }
+        }
+        viewModelScope.launch {
             preferences.themeMode.collect { mode ->
                 _uiState.update { it.copy(themeMode = mode) }
             }
@@ -65,20 +80,42 @@ class BrowserViewModel(
                 _uiState.update { it.copy(searchEngine = engine) }
             }
         }
+        viewModelScope.launch {
+            preferences.settings.collect { settings ->
+                _uiState.update { it.copy(settings = settings) }
+            }
+        }
     }
 
     fun openSearch(prefillCurrentUrl: Boolean = false) {
         _uiState.update { state ->
+            val nextTutorial = if (state.tutorialStep == TutorialStep.TAP_SEARCH) {
+                TutorialStep.CLOSE_SEARCH
+            } else {
+                state.tutorialStep
+            }
             state.copy(
                 isSearchExpanded = true,
                 activeSheet = ActiveSheet.NONE,
                 searchQuery = if (prefillCurrentUrl) state.activeTab.url else "",
+                tutorialStep = nextTutorial,
             )
         }
     }
 
     fun closeSearch() {
-        _uiState.update { it.copy(isSearchExpanded = false, searchQuery = "") }
+        _uiState.update { state ->
+            val nextTutorial = if (state.tutorialStep == TutorialStep.CLOSE_SEARCH) {
+                TutorialStep.TAP_SETTINGS
+            } else {
+                state.tutorialStep
+            }
+            state.copy(
+                isSearchExpanded = false,
+                searchQuery = "",
+                tutorialStep = nextTutorial,
+            )
+        }
     }
 
     fun updateSearchQuery(query: String) {
@@ -90,11 +127,20 @@ class BrowserViewModel(
         val query = (rawInput ?: state.searchQuery).trim()
         if (query.isEmpty()) return
 
-        val resolvedUrl = UrlResolver.resolveInput(query, state.searchEngine)
-        if (resolvedUrl.isBlank()) return
+        val resolvedRaw = UrlResolver.resolveInput(query, state.searchEngine)
+        val resolvedUrl = com.example.core.security.BrowserSecurity.sanitizeAndUpgradeUrl(
+            rawUrl = resolvedRaw,
+            httpsOnly = state.settings.httpsOnlyMode,
+        ) ?: return
 
         if (openInNewTab) {
-            val newTab = BrowserTab(url = resolvedUrl, isLoading = true, progress = 0.08f, isSecure = resolvedUrl.startsWith("https://"))
+            val newTab = BrowserTab(
+                url = resolvedUrl,
+                isLoading = true,
+                progress = 0.08f,
+                isSecure = resolvedUrl.startsWith("https://"),
+                isDesktopMode = state.settings.desktopByDefault,
+            )
             _uiState.update {
                 it.copy(
                     tabs = it.tabs + newTab,
@@ -127,15 +173,23 @@ class BrowserViewModel(
                 _pendingCommand.value = EngineCommand.LoadUrl(currentId, resolvedUrl)
             }
         }
+        persistSession()
     }
 
     fun openExternalUrl(url: String) {
-        if (url.isBlank()) return
-        submitSearch(rawInput = url, openInNewTab = !_uiState.value.activeTab.isHome)
+        val safeUrl = com.example.core.security.BrowserSecurity.sanitizeAndUpgradeUrl(
+            rawUrl = url,
+            httpsOnly = _uiState.value.settings.httpsOnlyMode,
+        ) ?: return
+        submitSearch(rawInput = safeUrl, openInNewTab = !_uiState.value.activeTab.isHome)
+    }
+
+    fun clearSiteData() {
+        _pendingCommand.value = EngineCommand.ClearSiteData()
     }
 
     fun createNewTab() {
-        val newTab = BrowserTab()
+        val newTab = BrowserTab(isDesktopMode = _uiState.value.settings.desktopByDefault)
         _uiState.update {
             it.copy(
                 tabs = it.tabs + newTab,
@@ -145,6 +199,7 @@ class BrowserViewModel(
                 searchQuery = "",
             )
         }
+        persistSession()
     }
 
     fun selectTab(tabId: String) {
@@ -152,6 +207,12 @@ class BrowserViewModel(
             if (state.tabs.none { it.id == tabId }) state
             else state.copy(activeTabId = tabId, activeSheet = ActiveSheet.NONE, isSearchExpanded = false)
         }
+        persistSession()
+    }
+
+    fun togglePinTab(tabId: String) {
+        updateTab(tabId) { it.copy(isPinned = !it.isPinned) }
+        persistSession()
     }
 
     fun closeTab(tabId: String) {
@@ -160,13 +221,14 @@ class BrowserViewModel(
         _uiState.update { state ->
             val remaining = state.tabs.filterNot { it.id == tabId }
             if (remaining.isEmpty()) {
-                val fresh = BrowserTab()
+                val fresh = BrowserTab(isDesktopMode = state.settings.desktopByDefault)
                 state.copy(tabs = listOf(fresh), activeTabId = fresh.id)
             } else {
                 val nextActive = if (state.activeTabId == tabId) remaining.last().id else state.activeTabId
                 state.copy(tabs = remaining, activeTabId = nextActive)
             }
         }
+        persistSession()
     }
 
     fun goHome() {
@@ -186,6 +248,7 @@ class BrowserViewModel(
             )
         }
         _uiState.update { it.copy(activeSheet = ActiveSheet.NONE, isSearchExpanded = false) }
+        persistSession()
     }
 
     fun goBack() {
@@ -220,6 +283,35 @@ class BrowserViewModel(
         if (!tab.isHome) {
             _pendingCommand.value = EngineCommand.SetDesktopMode(tab.id, next)
         }
+        persistSession()
+    }
+
+    fun translateCurrentPage() {
+        val state = _uiState.value
+        val tab = state.activeTab
+        if (tab.isHome) return
+        val targetUrl = if (tab.isTranslated) {
+            try {
+                Uri.parse(tab.url).getQueryParameter("u") ?: tab.url
+            } catch (_: Exception) {
+                tab.url
+            }
+        } else {
+            state.settings.translateLanguage.buildTranslateUrl(tab.url)
+        }
+        if (targetUrl.isNotBlank() && targetUrl != tab.url) {
+            updateTab(tab.id) {
+                it.copy(
+                    url = targetUrl,
+                    isLoading = true,
+                    progress = 0.08f,
+                    errorMessage = null,
+                )
+            }
+            _uiState.update { it.copy(activeSheet = ActiveSheet.NONE, isSearchExpanded = false) }
+            _pendingCommand.value = EngineCommand.LoadUrl(tab.id, targetUrl)
+            persistSession()
+        }
     }
 
     fun toggleBookmark() {
@@ -235,6 +327,14 @@ class BrowserViewModel(
         }
     }
 
+    fun addCurrentToBookmarks() {
+        val tab = _uiState.value.activeTab
+        if (tab.url.isBlank()) return
+        viewModelScope.launch {
+            repository.addBookmark(tab.url, tab.title.ifBlank { tab.displayDomain })
+        }
+    }
+
     fun deleteBookmark(url: String) {
         viewModelScope.launch { repository.removeBookmark(url) }
     }
@@ -247,12 +347,28 @@ class BrowserViewModel(
         viewModelScope.launch { repository.clearHistory() }
     }
 
+    fun deleteDownloadItem(id: Long) {
+        viewModelScope.launch { repository.deleteDownload(id) }
+    }
+
+    fun clearDownloads() {
+        viewModelScope.launch { repository.clearDownloads() }
+    }
+
     fun openSheet(sheet: ActiveSheet, librarySection: LibrarySection? = null) {
         _uiState.update { state ->
+            val nextTutorial = when {
+                state.tutorialStep == TutorialStep.TAP_SETTINGS && sheet == ActiveSheet.SETTINGS ->
+                    TutorialStep.CLOSE_SETTINGS
+                state.tutorialStep == TutorialStep.TAP_RECENT_TABS && sheet == ActiveSheet.TABS ->
+                    TutorialStep.CLOSE_TABS
+                else -> state.tutorialStep
+            }
             state.copy(
                 activeSheet = sheet,
                 isSearchExpanded = false,
                 librarySection = librarySection ?: state.librarySection,
+                tutorialStep = nextTutorial,
             )
         }
     }
@@ -262,12 +378,101 @@ class BrowserViewModel(
     }
 
     fun dismissOverlays() {
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val nextTutorial = when {
+                state.tutorialStep == TutorialStep.CLOSE_SEARCH && state.isSearchExpanded ->
+                    TutorialStep.TAP_SETTINGS
+                state.tutorialStep == TutorialStep.CLOSE_SETTINGS && state.activeSheet == ActiveSheet.SETTINGS ->
+                    TutorialStep.TAP_RECENT_TABS
+                state.tutorialStep == TutorialStep.CLOSE_TABS && state.activeSheet == ActiveSheet.TABS ->
+                    TutorialStep.GESTURE_TIPS
+                else -> state.tutorialStep
+            }
+            state.copy(
                 isSearchExpanded = false,
                 activeSheet = ActiveSheet.NONE,
                 searchQuery = "",
+                tutorialStep = nextTutorial,
             )
+        }
+    }
+
+    fun advanceTutorial() {
+        _uiState.update { state ->
+            val next = when (state.tutorialStep) {
+                TutorialStep.WELCOME -> TutorialStep.TAP_SEARCH
+                TutorialStep.TAP_SEARCH -> TutorialStep.CLOSE_SEARCH
+                TutorialStep.CLOSE_SEARCH -> TutorialStep.TAP_SETTINGS
+                TutorialStep.TAP_SETTINGS -> TutorialStep.CLOSE_SETTINGS
+                TutorialStep.CLOSE_SETTINGS -> TutorialStep.TAP_RECENT_TABS
+                TutorialStep.TAP_RECENT_TABS -> TutorialStep.CLOSE_TABS
+                TutorialStep.CLOSE_TABS -> TutorialStep.GESTURE_TIPS
+                TutorialStep.GESTURE_TIPS -> TutorialStep.FINISH_TELEGRAM
+                TutorialStep.FINISH_TELEGRAM, null -> null
+            }
+            val shouldOpenSearch = next == TutorialStep.CLOSE_SEARCH && !state.isSearchExpanded
+            val shouldOpenSettings = next == TutorialStep.CLOSE_SETTINGS && state.activeSheet != ActiveSheet.SETTINGS
+            val shouldOpenTabs = next == TutorialStep.CLOSE_TABS && state.activeSheet != ActiveSheet.TABS
+            val shouldCloseAll = next == TutorialStep.TAP_SETTINGS ||
+                next == TutorialStep.TAP_RECENT_TABS ||
+                next == TutorialStep.GESTURE_TIPS ||
+                next == TutorialStep.FINISH_TELEGRAM ||
+                next == null
+
+            if (next == null) {
+                preferences.setTutorialCompleted(true)
+            }
+
+            state.copy(
+                tutorialStep = next,
+                isSearchExpanded = if (shouldOpenSearch) true else if (shouldCloseAll) false else state.isSearchExpanded,
+                activeSheet = when {
+                    shouldOpenSettings -> ActiveSheet.SETTINGS
+                    shouldOpenTabs -> ActiveSheet.TABS
+                    shouldCloseAll -> ActiveSheet.NONE
+                    else -> state.activeSheet
+                },
+            )
+        }
+    }
+
+    fun completeTutorial() {
+        preferences.setTutorialCompleted(true)
+        _uiState.update {
+            it.copy(
+                tutorialStep = null,
+                isSearchExpanded = false,
+                activeSheet = ActiveSheet.NONE,
+            )
+        }
+    }
+
+    fun replayTutorial() {
+        preferences.setTutorialCompleted(false)
+        val homeTab = _uiState.value.tabs.firstOrNull { it.isHome }
+        if (homeTab != null) {
+            _uiState.update {
+                it.copy(
+                    activeTabId = homeTab.id,
+                    isSearchExpanded = false,
+                    activeSheet = ActiveSheet.NONE,
+                    searchQuery = "",
+                    tutorialStep = TutorialStep.WELCOME,
+                )
+            }
+        } else {
+            val freshHome = BrowserTab(isDesktopMode = _uiState.value.settings.desktopByDefault)
+            _uiState.update {
+                it.copy(
+                    tabs = it.tabs + freshHome,
+                    activeTabId = freshHome.id,
+                    isSearchExpanded = false,
+                    activeSheet = ActiveSheet.NONE,
+                    searchQuery = "",
+                    tutorialStep = TutorialStep.WELCOME,
+                )
+            }
+            persistSession()
         }
     }
 
@@ -277,6 +482,14 @@ class BrowserViewModel(
 
     fun setSearchEngine(engine: SearchEngine) {
         preferences.setSearchEngine(engine)
+    }
+
+    fun setTranslateLanguage(language: TranslateLanguage) {
+        preferences.updateSettings { it.copy(translateLanguage = language) }
+    }
+
+    fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
+        preferences.updateSettings(transform)
     }
 
     fun cycleThemeQuick() {
@@ -303,6 +516,7 @@ class BrowserViewModel(
                 errorMessage = null,
             )
         }
+        persistSession()
     }
 
     override fun onPageFinished(tabId: String, url: String, title: String) {
@@ -315,6 +529,7 @@ class BrowserViewModel(
                 isSecure = url.startsWith("https://"),
             )
         }
+        persistSession()
     }
 
     override fun onProgressChanged(tabId: String, progress: Int) {
@@ -328,6 +543,7 @@ class BrowserViewModel(
 
     override fun onTitleChanged(tabId: String, title: String) {
         updateTab(tabId) { it.copy(title = title) }
+        persistSession()
     }
 
     override fun onHistoryStateChanged(tabId: String, canGoBack: Boolean, canGoForward: Boolean) {
@@ -344,6 +560,7 @@ class BrowserViewModel(
     }
 
     override fun onVisitCommitted(url: String, title: String) {
+        if (!_uiState.value.settings.saveHistory) return
         viewModelScope.launch {
             repository.recordVisit(url, title)
         }
@@ -356,6 +573,29 @@ class BrowserViewModel(
             null
         } ?: return
         _favicons.update { current -> current + (tabId to copy) }
+    }
+
+    override fun onDownloadStarted(
+        url: String,
+        fileName: String,
+        mimeType: String,
+        contentLength: Long,
+        systemDownloadId: Long,
+    ) {
+        viewModelScope.launch {
+            repository.recordDownload(
+                url = url,
+                fileName = fileName,
+                mimeType = mimeType,
+                sizeBytes = contentLength,
+                systemDownloadId = systemDownloadId,
+            )
+        }
+    }
+
+    fun persistSession() {
+        val state = _uiState.value
+        preferences.saveTabsSession(state.tabs, state.activeTabId)
     }
 
     private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
