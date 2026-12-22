@@ -1,0 +1,284 @@
+package com.example.features.browser
+
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.core.blur.NaturalBlurElevation
+import com.example.core.blur.NaturalBlurSurface
+import com.example.core.model.BrowserTab
+import com.example.core.motion.ewPressScale
+import com.example.ui.theme.EwShapes
+
+/**
+ * Компактное содержимое нижнего дока внутри единого [MorphingDock].
+ * Кнопка вкладок поддерживает живое перетаскивание вверх (следит за пальцем)
+ * для морфинга в прямоугольник вкладок прямо над доком.
+ */
+@Composable
+fun BrowserDockBarContent(
+    tab: BrowserTab,
+    tabsCount: Int,
+    tabsPullProgress: Float,
+    onTabsButtonPositioned: (Offset) -> Unit,
+    onTabsDragDelta: (Float) -> Unit,
+    onTabsDragEnd: () -> Unit,
+    onBack: () -> Unit,
+    onUrlBarClick: () -> Unit,
+    onTabsClick: () -> Unit,
+    onMenuClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    val backInteraction = remember { MutableInteractionSource() }
+    val urlInteraction = remember { MutableInteractionSource() }
+    val tabsInteraction = remember { MutableInteractionSource() }
+    val menuInteraction = remember { MutableInteractionSource() }
+
+    val clampedPull = tabsPullProgress.coerceIn(0f, 1f)
+    val isTabsExpanded = clampedPull > 0.55f
+
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        IconButton(
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onBack()
+            },
+            enabled = tab.canGoBack,
+            interactionSource = backInteraction,
+            modifier = Modifier
+                .ewPressScale(backInteraction, pressedScale = 0.85f, enabled = tab.canGoBack)
+                .testTag("browser_back_button"),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = stringResource(R.string.back_cd),
+                tint = if (tab.canGoBack) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
+                },
+                modifier = Modifier.size(22.dp),
+            )
+        }
+
+        // Центральная пилюля адреса сайта
+        NaturalBlurSurface(
+            shape = EwShapes.Pill,
+            elevation = NaturalBlurElevation.Nested,
+            modifier = Modifier
+                .weight(1f)
+                .height(44.dp)
+                .minimumInteractiveComponentSize()
+                .ewPressScale(urlInteraction, pressedScale = 0.96f)
+                .clickable(
+                    interactionSource = urlInteraction,
+                    indication = null,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onUrlBarClick()
+                    },
+                )
+                .testTag("browser_url_pill"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                AnimatedContent(
+                    targetState = tab.isSecure,
+                    transitionSpec = {
+                        (fadeIn() + scaleIn(initialScale = 0.65f)).togetherWith(fadeOut() + scaleOut(targetScale = 0.65f))
+                    },
+                    label = "url_security_icon",
+                ) { secure ->
+                    Icon(
+                        imageVector = if (secure) Icons.Rounded.Lock else Icons.Rounded.Public,
+                        contentDescription = if (secure) {
+                            stringResource(R.string.secure_connection_cd)
+                        } else {
+                            stringResource(R.string.insecure_connection_cd)
+                        },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                AnimatedContent(
+                    targetState = tab.displayDomain.ifBlank { stringResource(R.string.search_placeholder) },
+                    transitionSpec = { fadeIn().togetherWith(fadeOut()) },
+                    label = "url_domain_text",
+                ) { domain ->
+                    Text(
+                        text = domain,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // Кнопка вкладок: можно нажать ИЛИ потянуть вверх (следит за пальцем)
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        onTabsButtonPositioned(coords.boundsInRoot().center)
+                    }
+                }
+                .ewPressScale(tabsInteraction, pressedScale = 0.85f)
+                .size(48.dp)
+                .clip(EwShapes.Pill)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        },
+                        onDragEnd = { onTabsDragEnd() },
+                        onDragCancel = { onTabsDragEnd() },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            onTabsDragDelta(dragAmount)
+                        },
+                    )
+                }
+                .clickable(
+                    interactionSource = tabsInteraction,
+                    indication = null,
+                    onClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onTabsClick()
+                    },
+                )
+                .testTag("browser_tabs_button"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .graphicsLayer {
+                        val lift = -clampedPull * 6f
+                        translationY = lift
+                        val badgeScale = 1f + clampedPull * 0.12f
+                        scaleX = badgeScale
+                        scaleY = badgeScale
+                    }
+                    .size(26.dp)
+                    .clip(RoundedCornerShape((8f + clampedPull * 5f).dp))
+                    .background(
+                        MaterialTheme.colorScheme.onSurface.copy(
+                            alpha = 0.11f + clampedPull * 0.08f,
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                AnimatedContent(
+                    targetState = isTabsExpanded,
+                    transitionSpec = {
+                        (fadeIn() + scaleIn(initialScale = 0.7f)).togetherWith(fadeOut() + scaleOut(targetScale = 0.7f))
+                    },
+                    label = "tabs_badge_mode",
+                ) { expanded ->
+                    if (expanded) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.close_cd),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    } else {
+                        AnimatedContent(
+                            targetState = if (tabsCount > 99) "∞" else tabsCount.toString(),
+                            transitionSpec = {
+                                (slideInVertically { -it } + fadeIn()).togetherWith(slideOutVertically { it } + fadeOut())
+                            },
+                            label = "tabs_count_flip",
+                        ) { countText ->
+                            Text(
+                                text = countText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        IconButton(
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onMenuClick()
+            },
+            interactionSource = menuInteraction,
+            modifier = Modifier
+                .ewPressScale(menuInteraction, pressedScale = 0.85f)
+                .testTag("browser_menu_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(R.string.menu_cd),
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+    }
+}

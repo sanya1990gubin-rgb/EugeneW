@@ -1,0 +1,7 @@
+{
+  "name": "EugeneW brauzer",
+  "description": "Minimalist Material Design 3 Expressive Android browser with natural frosted blur, interactive EW start canvas, morphing pill search, and Chromium WebView engine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+1
