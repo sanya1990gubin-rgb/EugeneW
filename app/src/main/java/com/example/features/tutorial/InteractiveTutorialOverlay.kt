@@ -420,7 +420,7 @@ private fun WelcomeTutorialCard(
             Box(
                 modifier = Modifier
                     .size(78.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -605,7 +605,7 @@ private fun GuidedTooltipCard(
     onNextFallback: () -> Unit,
 ) {
     NaturalBlurSurface(
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(20.dp),
         elevation = NaturalBlurElevation.Primary,
         modifier = Modifier
             .widthIn(max = 316.dp)

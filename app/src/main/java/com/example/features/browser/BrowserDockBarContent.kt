@@ -95,7 +95,7 @@ fun BrowserDockBarContent(
 
     val currentOnUrlBarClick by rememberUpdatedState(onUrlBarClick)
     val urlPressScale by animateFloatAsState(
-        targetValue = if (isUrlPillPressed) 0.96f else 1f,
+        targetValue = if (isUrlPillPressed) 1.05f else 1f,
         animationSpec = com.example.core.motion.EwMotion.TactilePressSpring,
         label = "url_pill_press_scale",
     )
@@ -142,7 +142,7 @@ fun BrowserDockBarContent(
             elevation = NaturalBlurElevation.Nested,
             modifier = Modifier
                 .weight(1f)
-                .height(44.dp)
+                .height(48.dp)
                 .minimumInteractiveComponentSize()
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
@@ -151,7 +151,7 @@ fun BrowserDockBarContent(
                 }
                 .graphicsLayer {
                     alpha = urlPillAlpha
-                    val pressScale = urlPressScale * (1f - urlHoldProgress * 0.065f)
+                    val pressScale = urlPressScale * (1f + urlHoldProgress * 0.04f)
                     scaleX = pressScale
                     scaleY = pressScale
                 }

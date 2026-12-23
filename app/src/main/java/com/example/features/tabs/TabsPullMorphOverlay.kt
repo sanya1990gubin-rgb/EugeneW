@@ -2,8 +2,6 @@ package com.example.features.tabs
 
 import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,14 +37,24 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -61,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.R
+import com.example.core.blur.LocalBlurEnabled
 import com.example.core.blur.NaturalBlurDefaults
 import com.example.core.model.BrowserTab
 import com.example.core.motion.EwMotion
@@ -68,6 +77,7 @@ import com.example.core.motion.ewPressScale
 import com.example.core.ui.PullMorphSheet
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
 /**
@@ -104,9 +114,16 @@ fun TabsPullMorphOverlay(
     val view = LocalView.current
     val isDark = NaturalBlurDefaults.isSurfaceDark()
     val logoRes = if (isDark) R.drawable.ew_logo_light else R.drawable.ew_logo
+    val sideCardBlurEffect = NaturalBlurDefaults.rememberCardBlurEffect(5.5.dp)
+    val cardBlurEnabled = LocalBlurEnabled.current &&
+        NaturalBlurDefaults.supportsHardwareBlur &&
+        sideCardBlurEffect != null
     val tick = {
         if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
+
+    val scope = rememberCoroutineScope()
+    var isDotScrubbing by remember { mutableStateOf(false) }
 
     val totalPages = if (isPinnedMode) tabs.size else tabs.size + 1
     val activeIndex = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
@@ -115,11 +132,13 @@ fun TabsPullMorphOverlay(
         pageCount = { totalPages.coerceAtLeast(1) },
     )
 
-    LaunchedEffect(pagerState, hapticsEnabled) {
-        snapshotFlow { pagerState.currentPage }
-            .distinctUntilChanged()
-            .drop(1)
-            .collect { tick() }
+    LaunchedEffect(pagerState, hapticsEnabled, isDotScrubbing) {
+        if (!isDotScrubbing) {
+            snapshotFlow { pagerState.currentPage }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { tick() }
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -128,7 +147,7 @@ fun TabsPullMorphOverlay(
             originButtonCenterInRoot = tabsButtonCenterInRoot,
             originIcon = if (isPinnedMode) Icons.Rounded.PushPin else Icons.Rounded.FolderCopy,
             fallbackStartAlignment = if (isPinnedMode) Alignment.Start else Alignment.End,
-            desiredHeight = 316.dp,
+            desiredHeight = 340.dp,
             testTag = if (isPinnedMode) "pinned_tabs_pull_overlay" else "tabs_pull_overlay",
             sheetAlphaMultiplier = sheetAlphaMult,
             sheetScaleMultiplier = sheetScaleMult,
@@ -144,7 +163,7 @@ fun TabsPullMorphOverlay(
                     scaleX = scale
                     scaleY = scale
                 }
-                .padding(vertical = 10.dp),
+                .padding(top = 12.dp, bottom = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Хэндл + заголовок с перетаскиванием вниз обратно в кнопку (с учётом скорости)
@@ -237,27 +256,40 @@ fun TabsPullMorphOverlay(
                         }
                     } else {
                         val horizontalPeek = ((endWidth - 196.dp) / 2).coerceIn(36.dp, 120.dp)
+                        val tabEdgeFadeBrush = remember {
+                            Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.06f to Color.White,
+                                0.94f to Color.White,
+                                1.00f to Color.Transparent,
+                            )
+                        }
                         HorizontalPager(
                             state = pagerState,
                             contentPadding = PaddingValues(horizontal = horizontalPeek),
                             pageSpacing = if (immersiveCardsEnabled) (-12).dp else 10.dp,
                             beyondViewportPageCount = 1,
-                            userScrollEnabled = openingTabId == null,
+                            userScrollEnabled = openingTabId == null && !isDotScrubbing,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp),
+                                .padding(vertical = 4.dp)
+                                .graphicsLayer {
+                                    compositingStrategy = CompositingStrategy.Offscreen
+                                }
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = tabEdgeFadeBrush,
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                },
                         ) { page ->
                             val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                             val absOffset = pageOffset.absoluteValue.coerceIn(0f, 2f)
 
                             val stackScale = if (immersiveCardsEnabled) {
                                 (1f - absOffset * 0.13f).coerceAtLeast(0.78f)
-                            } else {
-                                1f
-                            }
-                            val stackAlpha = if (immersiveCardsEnabled) {
-                                (1f - absOffset * 0.28f).coerceAtLeast(0.36f)
                             } else {
                                 1f
                             }
@@ -282,7 +314,6 @@ fun TabsPullMorphOverlay(
                                     .graphicsLayer {
                                         scaleX = stackScale
                                         scaleY = stackScale
-                                        alpha = stackAlpha
                                         translationX = tuckTranslationX
                                         translationY = tuckTranslationY
                                         rotationZ = tiltZ
@@ -295,6 +326,9 @@ fun TabsPullMorphOverlay(
                                         tab = tab,
                                         favicon = favicons[tab.id],
                                         isSelected = tab.id == activeTabId,
+                                        absOffset = absOffset,
+                                        blurEnabled = cardBlurEnabled,
+                                        sideBlurEffect = sideCardBlurEffect,
                                         ewLogoRes = logoRes,
                                         onClick = {
                                             if (openingTabId == null) {
@@ -313,6 +347,9 @@ fun TabsPullMorphOverlay(
                                     )
                                 } else {
                                     NewTabFolderCard(
+                                        absOffset = absOffset,
+                                        blurEnabled = cardBlurEnabled,
+                                        sideBlurEffect = sideCardBlurEffect,
                                         onClick = {
                                             tick()
                                             onNewTab()
@@ -322,36 +359,24 @@ fun TabsPullMorphOverlay(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            repeat(totalPages.coerceIn(1, 8)) { idx ->
-                                val isActive = idx == pagerState.currentPage.coerceAtMost(7)
-                                val dotWidth by animateDpAsState(
-                                    targetValue = if (isActive) 18.dp else 6.dp,
-                                    animationSpec = EwMotion.SpatialSpringDp,
-                                    label = "tab_stack_dot_width",
-                                )
-                                val dotColor by animateColorAsState(
-                                    targetValue = if (isActive) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
-                                    },
-                                    label = "tab_stack_dot_color",
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(dotWidth.coerceAtLeast(1.dp))
-                                        .height(5.dp)
-                                        .clip(CircleShape)
-                                        .background(dotColor),
-                                )
-                            }
-                        }
+                        TabStackDotScrubber(
+                            totalPages = totalPages,
+                            pagerState = pagerState,
+                            hapticsEnabled = hapticsEnabled,
+                            onScrubActiveChange = { active -> isDotScrubbing = active },
+                            onTapPage = { targetPage ->
+                                scope.launch { pagerState.animateScrollToPage(targetPage) }
+                            },
+                            onCommitPage = { finalPage ->
+                                if (openingTabId != null) return@TabStackDotScrubber
+                                if (finalPage < tabs.size) {
+                                    onSelectTab(tabs[finalPage].id)
+                                } else if (!isPinnedMode) {
+                                    onNewTab()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
             }
         }
@@ -383,7 +408,7 @@ fun TabsPullMorphOverlay(
                             translationY = liftY
                             alpha = cardAlpha
                         }
-                        .clip(RoundedCornerShape(28.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -458,6 +483,9 @@ private fun TabWindowFolderCard(
     tab: BrowserTab,
     favicon: Bitmap?,
     isSelected: Boolean,
+    absOffset: Float,
+    blurEnabled: Boolean,
+    sideBlurEffect: RenderEffect?,
     ewLogoRes: Int,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
@@ -465,15 +493,17 @@ private fun TabWindowFolderCard(
     modifier: Modifier = Modifier,
 ) {
     val cardInteraction = remember { MutableInteractionSource() }
-    val closeInteraction = remember { MutableInteractionSource() }
-    val pinInteraction = remember { MutableInteractionSource() }
+    val blurAmount = absOffset.coerceIn(0f, 1f)
+    val focusT = 1f - blurAmount
 
-    // Статичный спокойный тон без скачков и вспышек при пролистывании карточек
-    val folderBg = if (isSelected) {
-        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.92f)
+    // Непрозрачная карточка: по центру чёткая, по бокам — блюр (обычный режим) или спокойный серый (слабые устройства)
+    val centerBg = MaterialTheme.colorScheme.surfaceContainerLowest
+    val sideBg = if (blurEnabled) {
+        MaterialTheme.colorScheme.surfaceContainerLow
     } else {
-        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.74f)
+        MaterialTheme.colorScheme.surfaceContainerHighest
     }
+    val folderBg = lerp(sideBg, centerBg, focusT)
 
     val label = if (tab.isHome) {
         stringResource(R.string.home_tab_title)
@@ -498,7 +528,7 @@ private fun TabWindowFolderCard(
             .fillMaxWidth()
             .fillMaxHeight()
             .ewPressScale(cardInteraction, pressedScale = 0.95f)
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(folderBg)
             .clickable(
                 interactionSource = cardInteraction,
@@ -507,67 +537,124 @@ private fun TabWindowFolderCard(
             )
             .testTag("tab_folder_${tab.id}"),
     ) {
-        // Кнопка закрепления слева сверху (48.dp touch target)
-        IconButton(
-            onClick = onTogglePin,
-            interactionSource = pinInteraction,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .ewPressScale(pinInteraction, pressedScale = 0.82f)
-                .testTag("pin_tab_${tab.id}"),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (tab.isPinned) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+        if (!blurEnabled || sideBlurEffect == null) {
+            TabFolderCardInnerContent(
+                tab = tab,
+                label = label,
+                faviconImage = faviconImage,
+                isSelected = isSelected,
+                focusT = focusT,
+                ewLogoRes = ewLogoRes,
+                isInteractive = true,
+                buttonsEnabled = blurAmount < 0.45f,
+                onTogglePin = onTogglePin,
+                onClose = onClose,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            if (blurAmount < 0.99f) {
+                TabFolderCardInnerContent(
+                    tab = tab,
+                    label = label,
+                    faviconImage = faviconImage,
+                    isSelected = isSelected,
+                    focusT = focusT,
+                    ewLogoRes = ewLogoRes,
+                    isInteractive = true,
+                    buttonsEnabled = blurAmount < 0.45f,
+                    onTogglePin = onTogglePin,
+                    onClose = onClose,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = (1f - blurAmount).coerceIn(0f, 1f) },
+                )
+            }
+            if (blurAmount > 0.01f) {
+                TabFolderCardInnerContent(
+                    tab = tab,
+                    label = label,
+                    faviconImage = faviconImage,
+                    isSelected = isSelected,
+                    focusT = focusT,
+                    ewLogoRes = ewLogoRes,
+                    isInteractive = false,
+                    buttonsEnabled = false,
+                    onTogglePin = {},
+                    onClose = {},
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            clip = true
+                            renderEffect = sideBlurEffect
+                            alpha = blurAmount
                         },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PushPin,
-                    contentDescription = if (tab.isPinned) {
-                        stringResource(R.string.unpin_tab)
-                    } else {
-                        stringResource(R.string.pin_tab)
-                    },
-                    tint = if (tab.isPinned) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(13.dp),
                 )
             }
         }
+    }
+}
 
-        // Кнопка закрытия окна справа сверху (48.dp touch target)
-        IconButton(
-            onClick = onClose,
-            interactionSource = closeInteraction,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .ewPressScale(closeInteraction, pressedScale = 0.82f)
-                .testTag("close_tab_${tab.id}"),
-        ) {
+@Composable
+private fun TabFolderCardInnerContent(
+    tab: BrowserTab,
+    label: String,
+    faviconImage: androidx.compose.ui.graphics.ImageBitmap?,
+    isSelected: Boolean,
+    focusT: Float,
+    ewLogoRes: Int,
+    isInteractive: Boolean,
+    buttonsEnabled: Boolean,
+    onTogglePin: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val labelColor = lerp(
+        MaterialTheme.colorScheme.onSurfaceVariant,
+        MaterialTheme.colorScheme.onSurface,
+        focusT,
+    )
+    Box(modifier = modifier) {
+        if (isInteractive) {
+            val pinInteraction = remember { MutableInteractionSource() }
+            IconButton(
+                onClick = onTogglePin,
+                enabled = buttonsEnabled,
+                interactionSource = pinInteraction,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .ewPressScale(pinInteraction, pressedScale = 0.82f)
+                    .testTag("pin_tab_${tab.id}"),
+            ) {
+                TabPinBadge(isPinned = tab.isPinned)
+            }
+            val closeInteraction = remember { MutableInteractionSource() }
+            IconButton(
+                onClick = onClose,
+                enabled = buttonsEnabled,
+                interactionSource = closeInteraction,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .ewPressScale(closeInteraction, pressedScale = 0.82f)
+                    .testTag("close_tab_${tab.id}"),
+            ) {
+                TabCloseBadge()
+            }
+        } else {
             Box(
                 modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                    .align(Alignment.TopStart)
+                    .size(48.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = stringResource(R.string.close_tab_cd),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(13.dp),
-                )
+                TabPinBadge(isPinned = tab.isPinned)
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                TabCloseBadge()
             }
         }
 
@@ -585,7 +672,7 @@ private fun TabWindowFolderCard(
                 tab.isHome -> {
                     Image(
                         painter = painterResource(id = ewLogoRes),
-                        contentDescription = label,
+                        contentDescription = if (isInteractive) label else null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.size(42.dp),
                     )
@@ -593,7 +680,7 @@ private fun TabWindowFolderCard(
                 faviconImage != null -> {
                     Image(
                         bitmap = faviconImage,
-                        contentDescription = label,
+                        contentDescription = if (isInteractive) label else null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .size(38.dp)
@@ -605,7 +692,7 @@ private fun TabWindowFolderCard(
                     Text(
                         text = letter,
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                        color = labelColor,
                     )
                 }
             }
@@ -617,32 +704,100 @@ private fun TabWindowFolderCard(
             style = MaterialTheme.typography.bodySmall.copy(
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
             ),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isSelected) 0.95f else 0.72f),
+            color = labelColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
+                .padding(12.dp),
+        )
+    }
+}
+
+@Composable
+private fun TabPinBadge(isPinned: Boolean) {
+    Box(
+        modifier = Modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(
+                if (isPinned) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.PushPin,
+            contentDescription = if (isPinned) {
+                stringResource(R.string.unpin_tab)
+            } else {
+                stringResource(R.string.pin_tab)
+            },
+            tint = if (isPinned) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.size(13.dp),
+        )
+    }
+}
+
+@Composable
+private fun TabCloseBadge() {
+    Box(
+        modifier = Modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.close_tab_cd),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(13.dp),
         )
     }
 }
 
 @Composable
 private fun NewTabFolderCard(
+    absOffset: Float,
+    blurEnabled: Boolean,
+    sideBlurEffect: RenderEffect?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val blurAmount = absOffset.coerceIn(0f, 1f)
+    val focusT = 1f - blurAmount
+    val centerBg = MaterialTheme.colorScheme.surfaceContainerLowest
+    val sideBg = if (blurEnabled) {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val cardBg = lerp(sideBg, centerBg, focusT)
+    val fgColor = lerp(
+        MaterialTheme.colorScheme.onSurfaceVariant,
+        MaterialTheme.colorScheme.onSurface,
+        focusT,
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .fillMaxHeight()
             .minimumInteractiveComponentSize()
             .ewPressScale(interactionSource, pressedScale = 0.95f)
-            .clip(RoundedCornerShape(26.dp))
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .clip(RoundedCornerShape(20.dp))
+            .background(cardBg)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -651,29 +806,62 @@ private fun NewTabFolderCard(
             .testTag("tabs_new_tab_folder_button"),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = stringResource(R.string.new_tab),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(26.dp),
+        if (!blurEnabled || sideBlurEffect == null) {
+            NewTabFolderInnerContent(fgColor = fgColor, isPrimary = true)
+        } else {
+            if (blurAmount < 0.99f) {
+                NewTabFolderInnerContent(
+                    fgColor = fgColor,
+                    isPrimary = true,
+                    modifier = Modifier.graphicsLayer { alpha = (1f - blurAmount).coerceIn(0f, 1f) },
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = stringResource(R.string.new_tab),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            if (blurAmount > 0.01f) {
+                NewTabFolderInnerContent(
+                    fgColor = fgColor,
+                    isPrimary = false,
+                    modifier = Modifier.graphicsLayer {
+                        clip = true
+                        renderEffect = sideBlurEffect
+                        alpha = blurAmount
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewTabFolderInnerContent(
+    fgColor: androidx.compose.ui.graphics.Color,
+    isPrimary: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = if (isPrimary) stringResource(R.string.new_tab) else null,
+                tint = fgColor,
+                modifier = Modifier.size(26.dp),
             )
         }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.new_tab),
+            style = MaterialTheme.typography.labelLarge,
+            color = fgColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

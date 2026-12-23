@@ -1,10 +1,11 @@
 package com.example.engine
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
-import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
@@ -17,6 +18,7 @@ import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -26,6 +28,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +52,7 @@ private const val DESKTOP_USER_AGENT =
 @Stable
 class ChromiumWebViewPool(
     private val callbacks: BrowserEngineCallbacks,
+    private val onFileChooserRequest: ((WebFileChooserRequest) -> Unit)? = null,
 ) {
     private val webViews = mutableMapOf<String, WebView>()
     private val desktopFlags = mutableMapOf<String, Boolean>()
@@ -264,13 +268,69 @@ class ChromiumWebViewPool(
                     origin: String?,
                     callback: GeolocationPermissions.Callback?,
                 ) {
-                    // Принцип минимальных привилегий: отклоняем запросы геолокации
-                    callback?.invoke(origin, false, false)
+                    val hasSystemPerm = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val allow = hasSystemPerm && currentSettings.allowSiteLocation
+                    callback?.invoke(origin, allow, false)
                 }
 
                 override fun onPermissionRequest(request: PermissionRequest?) {
-                    // Не выдаём сайтам доступ к камере/микрофону без явных разрешений
-                    request?.deny()
+                    val req = request ?: return
+                    val requested = req.resources ?: emptyArray()
+                    val grantedResources = requested.filter { res ->
+                        when (res) {
+                            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                                currentSettings.allowSiteCamera &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.CAMERA,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                            }
+                            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                                currentSettings.allowSiteMic &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                            }
+                            else -> false
+                        }
+                    }
+                    if (grantedResources.isNotEmpty()) {
+                        req.grant(grantedResources.toTypedArray())
+                    } else {
+                        req.deny()
+                    }
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?,
+                ): Boolean {
+                    val cb = filePathCallback ?: return false
+                    val acceptTypes = fileChooserParams?.acceptTypes
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotBlank() }
+                        ?: emptyList()
+                    val request = WebFileChooserRequest(
+                        allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE,
+                        acceptMimeTypes = acceptTypes,
+                        isCapturePreferred = fileChooserParams?.isCaptureEnabled == true,
+                        callback = cb,
+                    )
+                    val handler = onFileChooserRequest
+                    return if (handler != null) {
+                        handler(request)
+                        true
+                    } else if (callbacks.onShowFileChooser(request)) {
+                        true
+                    } else {
+                        cb.onReceiveValue(null)
+                        false
+                    }
                 }
             }
         }
@@ -357,15 +417,17 @@ class ChromiumWebViewPool(
         }
     }
 
-    fun captureSnapshot(tabId: String): Bitmap? {
+    fun captureSnapshot(tabId: String, scale: Float = 0.5f): Bitmap? {
         val wv = webViews[tabId] ?: return null
         val w = wv.width
         val h = wv.height
         if (w <= 0 || h <= 0) return null
         return try {
-            val scale = 0.5f
-            val bmpW = (w * scale).toInt().coerceIn(1, 540)
-            val bmpH = (h * scale).toInt().coerceIn(1, 960)
+            val safeScale = scale.coerceIn(0.15f, 0.75f)
+            val maxW = if (safeScale <= 0.3f) 320 else 540
+            val maxH = if (safeScale <= 0.3f) 640 else 960
+            val bmpW = (w * safeScale).toInt().coerceIn(1, maxW)
+            val bmpH = (h * safeScale).toInt().coerceIn(1, maxH)
             val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.RGB_565)
             val canvas = Canvas(bitmap)
             canvas.scale(bmpW.toFloat() / w.toFloat(), bmpH.toFloat() / h.toFloat())

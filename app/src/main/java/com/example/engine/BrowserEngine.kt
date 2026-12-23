@@ -1,7 +1,20 @@
 package com.example.engine
 
 import android.graphics.Bitmap
+import android.net.Uri
+import android.webkit.ValueCallback
 import com.example.core.model.BrowserSettings
+
+/**
+ * Запрос выбора файлов от веб-страницы (`<input type="file">`).
+ */
+data class WebFileChooserRequest(
+    val allowMultiple: Boolean,
+    val acceptMimeTypes: List<String>,
+    val isCapturePreferred: Boolean,
+    val callback: ValueCallback<Array<Uri>>,
+    val id: Long = System.nanoTime(),
+)
 
 /**
  * Модульный интерфейс движка браузера (сейчас реализован на Chromium / Android System WebView).
@@ -24,6 +37,7 @@ interface BrowserEngineCallbacks {
         contentLength: Long,
         systemDownloadId: Long,
     ) {}
+    fun onShowFileChooser(request: WebFileChooserRequest): Boolean = false
 }
 
 sealed interface EngineCommand {

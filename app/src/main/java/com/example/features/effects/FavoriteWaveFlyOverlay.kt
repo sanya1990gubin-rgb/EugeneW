@@ -168,7 +168,7 @@ fun FavoriteWaveFlyOverlay(
                         Box(
                             modifier = Modifier
                                 .size(76.dp)
-                                .clip(RoundedCornerShape(22.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .background(waveColor.copy(alpha = 0.08f)),
                             contentAlignment = Alignment.Center,
                         ) {

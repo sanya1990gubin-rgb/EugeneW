@@ -36,7 +36,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.ImageBitmap
+import kotlin.math.roundToInt
 
 /**
  * ЕДИНЫЙ МОДУЛЬ НАТУРАЛЬНОГО БЛЮРА ДЛЯ ВСЕГО ИНТЕРФЕЙСА EugeneW brauzer.
@@ -108,6 +111,26 @@ object NaturalBlurDefaults {
         val luminance = 0.2126f * bg.red + 0.7152f * bg.green + 0.0722f * bg.blue
         return luminance < 0.5f || (bg == Color.Unspecified && isSystemInDarkTheme())
     }
+
+    @Composable
+    fun rememberCardBlurEffect(radius: Dp): androidx.compose.ui.graphics.RenderEffect? {
+        val blurEnabled = LocalBlurEnabled.current
+        val density = LocalDensity.current
+        val blurPx = with(density) { radius.toPx().coerceAtLeast(1f) }
+        return remember(blurPx, blurEnabled) {
+            if (blurEnabled && supportsHardwareBlur) {
+                android.graphics.RenderEffect
+                    .createBlurEffect(
+                        blurPx,
+                        blurPx,
+                        android.graphics.Shader.TileMode.CLAMP,
+                    )
+                    .asComposeRenderEffect()
+            } else {
+                null
+            }
+        }
+    }
 }
 
 /**
@@ -118,6 +141,7 @@ class NaturalBlurBackdropState(
     val layer: GraphicsLayer?,
 ) {
     var originInRoot: Offset = Offset.Zero
+    var rootSizePx: IntSize = IntSize.Zero
     var hasRecordedFrame: Boolean = false
     var isBackdropCaptured: Boolean = false
     var isOverlayBlurActive: Boolean = false
@@ -150,6 +174,9 @@ fun NaturalBlurHost(
     val graphicsLayer = if (blurEnabled && NaturalBlurDefaults.supportsHardwareBlur) rememberGraphicsLayer() else null
     val backdropState = remember(graphicsLayer) { NaturalBlurBackdropState(graphicsLayer) }
     backdropState.isBackdropCaptured = canCaptureBackdrop
+    if (!canCaptureBackdrop) {
+        backdropState.hasRecordedFrame = false
+    }
     backdropState.isOverlayBlurActive = isOverlayActive || externalBlurProgress > 0.02f
 
     val isDark = NaturalBlurDefaults.isSurfaceDark()
@@ -165,7 +192,7 @@ fun NaturalBlurHost(
 
     val effectiveBlurProgress = maxOf(overlayProgress, externalBlurProgress.coerceIn(0f, 1f))
     val density = LocalDensity.current
-    val overlayBlurActive = blurEnabled && NaturalBlurDefaults.supportsHardwareBlur && effectiveBlurProgress > 0.12f
+    val overlayBlurActive = blurEnabled && NaturalBlurDefaults.supportsHardwareBlur && effectiveBlurProgress > 0.08f
     val overlayBlurPx = with(density) { spec.blurRadius.toPx().coerceAtLeast(1f) }
     val memoizedOverlayBlurEffect = remember(overlayBlurPx, blurEnabled) {
         if (blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -198,6 +225,7 @@ fun NaturalBlurHost(
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
                         backdropState.originInRoot = coords.positionInRoot()
+                        backdropState.rootSizePx = coords.size
                     }
                 }
                 .then(
@@ -217,16 +245,11 @@ fun NaturalBlurHost(
                         Modifier
                     }
                 )
-                .then(
-                    if (overlayBlurActive && memoizedOverlayBlurEffect != null) {
-                        Modifier.graphicsLayer {
-                            clip = true
-                            renderEffect = memoizedOverlayBlurEffect
-                        }
-                    } else {
-                        Modifier
-                    }
-                )
+                .graphicsLayer {
+                    val active = overlayBlurActive && memoizedOverlayBlurEffect != null
+                    clip = active
+                    renderEffect = if (active) memoizedOverlayBlurEffect else null
+                }
 
             Box(modifier = contentModifier) {
                 content()
@@ -266,11 +289,13 @@ fun NaturalBlurSurface(
     shape: Shape = RoundedCornerShape(28.dp),
     elevation: NaturalBlurElevation = NaturalBlurElevation.Primary,
     tintColor: Color? = null,
+    blurEnabledOverride: Boolean? = null,
+    snapshotBackdrop: ImageBitmap? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val backdropState = LocalNaturalBlurBackdrop.current
     val spec = LocalNaturalBlurSpec.current
-    val blurEnabled = LocalBlurEnabled.current
+    val blurEnabled = blurEnabledOverride ?: LocalBlurEnabled.current
     val density = LocalDensity.current
     val isDark = NaturalBlurDefaults.isSurfaceDark()
 
@@ -283,6 +308,13 @@ fun NaturalBlurSurface(
             backdropState?.layer != null &&
             backdropState.isBackdropCaptured &&
             !backdropState.isOverlayBlurActive
+
+    val useSnapshotBlur =
+        !useLiveLayerBlur &&
+            blurEnabled &&
+            elevation == NaturalBlurElevation.Primary &&
+            NaturalBlurDefaults.supportsHardwareBlur &&
+            snapshotBackdrop != null
 
     val surfaceOrigin = remember { SurfaceOriginHolder() }
 
@@ -335,6 +367,29 @@ fun NaturalBlurSurface(
                             val dy = backdropState.originInRoot.y - surfaceOrigin.value.y
                             translate(left = dx, top = dy) {
                                 drawLayer(backdropLayer)
+                            }
+                        }
+                    },
+            )
+        } else if (useSnapshotBlur && snapshotBackdrop != null && memoizedBlurEffect != null) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        clip = true
+                        renderEffect = memoizedBlurEffect
+                    }
+                    .drawWithContent {
+                        val rootW = backdropState?.rootSizePx?.width ?: 0
+                        val rootH = backdropState?.rootSizePx?.height ?: 0
+                        if (rootW > 0 && rootH > 0 && size.width > 0f && size.height > 0f) {
+                            val dx = backdropState!!.originInRoot.x - surfaceOrigin.value.x
+                            val dy = backdropState.originInRoot.y - surfaceOrigin.value.y
+                            translate(left = dx, top = dy) {
+                                drawImage(
+                                    image = snapshotBackdrop,
+                                    dstSize = IntSize(rootW, rootH),
+                                )
                             }
                         }
                     },

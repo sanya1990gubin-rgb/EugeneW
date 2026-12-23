@@ -1,17 +1,24 @@
 package com.example.features.search
 
+import android.graphics.Shader
+import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +47,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -59,6 +71,8 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,15 +80,26 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
@@ -87,6 +112,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.R
+import com.example.core.blur.LocalBlurEnabled
+import com.example.core.blur.NaturalBlurDefaults
 import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurSurface
 import com.example.core.model.BookmarkItem
@@ -130,6 +157,7 @@ private data class QuickDeckAction(
 @Composable
 fun SearchPanelContent(
     query: String,
+    currentUrl: String = "",
     isHomeTab: Boolean,
     isCurrentBookmarked: Boolean,
     isCurrentTranslated: Boolean,
@@ -147,6 +175,7 @@ fun SearchPanelContent(
     onDeleteHistoryItem: (Long) -> Unit,
     onClearHistory: () -> Unit,
     onFavoriteButtonClick: (Offset) -> Unit,
+    onCopyCurrentUrl: () -> Unit = {},
     onNewTab: () -> Unit,
     onOpenTabs: () -> Unit,
     onOpenBookmarks: () -> Unit,
@@ -157,19 +186,31 @@ fun SearchPanelContent(
     onCycleTheme: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
+    val linkCopiedMsg = stringResource(R.string.link_copied)
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val fieldInteraction = remember { MutableInteractionSource() }
     val isFieldFocused by fieldInteraction.collectIsFocusedAsState()
     var favoriteCenterInRoot by remember { mutableStateOf(Offset.Zero) }
+    var showCopyInGoSlot by remember { mutableStateOf(false) }
+    var goSwipeDragY by remember { mutableFloatStateOf(0f) }
+    var swapDirection by remember { mutableIntStateOf(1) } // 1 = вниз (выход вниз, вход сверху), -1 = вверх (выход вверх, вход снизу)
+    LaunchedEffect(query.isEmpty()) {
+        if (query.isEmpty()) {
+            showCopyInGoSlot = false
+            goSwipeDragY = 0f
+            swapDirection = 1
+        }
+    }
     val tick = {
         if (settings.hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
     val searchPillFocusScale by animateFloatAsState(
-        targetValue = if (isFieldFocused) 1.012f else 1f,
+        targetValue = if (isFieldFocused) 1.015f else 1f,
         animationSpec = EwMotion.TactilePressSpring,
         label = "search_pill_focus_scale",
     )
@@ -242,31 +283,9 @@ fun SearchPanelContent(
     }
 
     val quickActions = buildList {
-        add(QuickDeckAction("new_tab", Icons.Rounded.Add, newTabStr, "quick_new_tab_chip") {
-            tick(); onNewTab()
+        add(QuickDeckAction("settings", Icons.Rounded.Settings, settingsStr, "quick_settings_chip") {
+            tick(); onOpenSettings()
         })
-        add(QuickDeckAction("tabs", Icons.Rounded.Tab, tabsStr, "quick_tabs_chip") {
-            tick(); onOpenTabs()
-        })
-        add(QuickDeckAction("bookmarks", Icons.Rounded.Bookmark, bookmarksStr, "quick_bookmarks_chip") {
-            tick(); onOpenBookmarks()
-        })
-        add(QuickDeckAction("history", Icons.Rounded.History, historyStr, "quick_history_chip") {
-            tick(); onOpenHistory()
-        })
-        add(QuickDeckAction("downloads", Icons.Rounded.Download, downloadsStr, "quick_downloads_chip") {
-            tick(); onOpenDownloads()
-        })
-        if (!isHomeTab) {
-            add(QuickDeckAction("translate", Icons.Rounded.Translate, translateStr, "quick_translate_chip") {
-                tick(); onTranslatePage()
-            })
-        }
-        if (history.isNotEmpty()) {
-            add(QuickDeckAction("clear_history", Icons.Rounded.DeleteOutline, clearHistoryStr, "search_clear_history_chip") {
-                tick(); onClearHistory()
-            })
-        }
         add(
             QuickDeckAction(
                 key = "theme",
@@ -275,22 +294,67 @@ fun SearchPanelContent(
                 testTag = "quick_theme_chip",
             ) { tick(); onCycleTheme() },
         )
-        add(QuickDeckAction("settings", Icons.Rounded.Settings, settingsStr, "quick_settings_chip") {
-            tick(); onOpenSettings()
+        if (history.isNotEmpty()) {
+            add(QuickDeckAction("clear_history", Icons.Rounded.DeleteOutline, clearHistoryStr, "search_clear_history_chip") {
+                tick(); onClearHistory()
+            })
+        }
+        if (!isHomeTab) {
+            add(QuickDeckAction("translate", Icons.Rounded.Translate, translateStr, "quick_translate_chip") {
+                tick(); onTranslatePage()
+            })
+        }
+        add(QuickDeckAction("downloads", Icons.Rounded.Download, downloadsStr, "quick_downloads_chip") {
+            tick(); onOpenDownloads()
+        })
+        add(QuickDeckAction("history", Icons.Rounded.History, historyStr, "quick_history_chip") {
+            tick(); onOpenHistory()
+        })
+        add(QuickDeckAction("tabs", Icons.Rounded.Tab, tabsStr, "quick_tabs_chip") {
+            tick(); onOpenTabs()
+        })
+        add(QuickDeckAction("new_tab", Icons.Rounded.Add, newTabStr, "quick_new_tab_chip") {
+            tick(); onNewTab()
+        })
+        add(QuickDeckAction("bookmarks", Icons.Rounded.Bookmark, bookmarksStr, "quick_bookmarks_chip") {
+            tick(); onOpenBookmarks()
         })
     }
 
+    val newTabIndex = quickActions.indexOfFirst { it.key == "new_tab" }.coerceAtLeast(0)
+
+    val sideActionBlurEffect = NaturalBlurDefaults.rememberCardBlurEffect(3.5.dp)
+    val cardBlurEnabled = LocalBlurEnabled.current &&
+        !settings.lowEndDeviceMode &&
+        NaturalBlurDefaults.supportsHardwareBlur &&
+        sideActionBlurEffect != null
+
     val pagerState = rememberPagerState(
-        initialPage = 0,
+        initialPage = newTabIndex,
         pageCount = { quickActions.size },
     )
+
+    // Гарантируем, что при каждом открытии «+» карусель мгновенно стоит на «Новая вкладка»
+    // (даже если история подгрузилась чуть позже), но не мешаем пользователю, как только он начал листать.
+    var userHasScrolledDeck by remember { mutableStateOf(false) }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.isScrollInProgress }
+            .collect { inProgress ->
+                if (inProgress) userHasScrolledDeck = true
+            }
+    }
+    LaunchedEffect(newTabIndex, quickActions.size) {
+        if (!userHasScrolledDeck && pagerState.currentPage != newTabIndex) {
+            pagerState.scrollToPage(newTabIndex)
+        }
+    }
 
     LaunchedEffect(pagerState, settings.hapticsEnabled) {
         snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
             .drop(1)
             .collect {
-                if (settings.hapticsEnabled) {
+                if (settings.hapticsEnabled && userHasScrolledDeck) {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 }
             }
@@ -299,8 +363,24 @@ fun SearchPanelContent(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(top = 12.dp, bottom = 12.dp),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .then(dragHandleModifier)
+                .padding(top = 2.dp, bottom = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(34.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)),
+            )
+        }
         // Заголовок собирается из частиц со стороны нижней кнопки "+"
         ParticleRevealText(
             text = if (isHomeTab) {
@@ -311,17 +391,19 @@ fun SearchPanelContent(
             animate = settings.particleAnimationsEnabled,
             triggerKey = isHomeTab,
             modifier = Modifier
+                .padding(horizontal = 12.dp)
                 .padding(bottom = 6.dp)
                 .then(dragHandleModifier),
         )
 
-        // Верхняя пилюля поиска (+ кнопка избранного на месте кнопки вставки)
+        // Верхняя пилюля поиска (+ кнопка избранного на месте кнопки вставки) — точный размер нижнего тубуса (48.dp)
         NaturalBlurSurface(
             shape = EwShapes.Pill,
             elevation = NaturalBlurElevation.Nested,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .padding(horizontal = 12.dp)
+                .height(48.dp)
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
                         onSearchPillBoundsChanged(coords.boundsInRoot())
@@ -337,7 +419,7 @@ fun SearchPanelContent(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 16.dp, end = 6.dp),
+                    .padding(start = 14.dp, end = 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -428,33 +510,213 @@ fun SearchPanelContent(
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
-                            val goInteraction = remember { MutableInteractionSource() }
+                            val slotDragThresholdPx = with(density) { 12.dp.toPx() }
+                            val animatedGoDragY by animateFloatAsState(
+                                targetValue = goSwipeDragY.coerceIn(-22f, 22f),
+                                animationSpec = EwMotion.TactilePressSpring,
+                                label = "go_copy_swipe_offset",
+                            )
+                            val goBlurPx = with(density) { 4.dp.toPx().coerceAtLeast(1f) }
+                            val goVerticalOnlyBlur = remember(goBlurPx, cardBlurEnabled) {
+                                if (cardBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    android.graphics.RenderEffect.createBlurEffect(
+                                        0.2f, // минимально по X — боковые края остаются чёткими!
+                                        goBlurPx,
+                                        Shader.TileMode.DECAL,
+                                    ).asComposeRenderEffect()
+                                } else {
+                                    null
+                                }
+                            }
+                            val goTopBottomBlurBandMask = remember {
+                                Brush.verticalGradient(
+                                    0.00f to Color.White,
+                                    0.18f to Color.White,
+                                    0.34f to Color.Transparent,
+                                    0.66f to Color.Transparent,
+                                    0.82f to Color.White,
+                                    1.00f to Color.White,
+                                )
+                            }
+                            val goEdgeMaskBrush = remember {
+                                Brush.verticalGradient(
+                                    0.00f to Color.Transparent,
+                                    0.08f to Color.White,
+                                    0.92f to Color.White,
+                                    1.00f to Color.Transparent,
+                                )
+                            }
+                            val goDragBlurAlpha = (kotlin.math.abs(animatedGoDragY) / 14f).coerceIn(0f, 0.72f)
+                            val slotInteraction = remember { MutableInteractionSource() }
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .ewPressScale(goInteraction, pressedScale = 0.88f)
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .clickable(
-                                        interactionSource = goInteraction,
-                                        indication = null,
-                                        onClick = {
-                                            if (settings.hapticsEnabled) {
-                                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                            }
-                                            onSubmit(query)
-                                        },
-                                    )
-                                    .testTag("search_go_button"),
+                                    .size(width = 48.dp, height = 48.dp)
+                                    .graphicsLayer {
+                                        compositingStrategy = CompositingStrategy.Offscreen
+                                    }
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = goEdgeMaskBrush,
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                    .pointerInput(Unit) {
+                                        val velocityTracker = VelocityTracker()
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                velocityTracker.resetTracking()
+                                                goSwipeDragY = 0f
+                                            },
+                                            onDragEnd = {
+                                                val vY = velocityTracker.calculateVelocity().y
+                                                if (kotlin.math.abs(goSwipeDragY) >= slotDragThresholdPx ||
+                                                    kotlin.math.abs(vY) > 220f
+                                                ) {
+                                                    val moveDown = if (kotlin.math.abs(vY) > 220f) {
+                                                        vY > 0f
+                                                    } else {
+                                                        goSwipeDragY > 0f
+                                                    }
+                                                    swapDirection = if (moveDown) 1 else -1
+                                                    tick()
+                                                    showCopyInGoSlot = !showCopyInGoSlot
+                                                }
+                                                goSwipeDragY = 0f
+                                            },
+                                            onDragCancel = { goSwipeDragY = 0f },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                                goSwipeDragY += dragAmount
+                                            },
+                                        )
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                    contentDescription = stringResource(R.string.go_cd),
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(19.dp),
-                                )
+                                AnimatedContent(
+                                    targetState = showCopyInGoSlot,
+                                    contentAlignment = Alignment.Center,
+                                    transitionSpec = {
+                                        val dir = swapDirection
+                                        val enter = slideInVertically(
+                                            animationSpec = EwMotion.SheetEnterSpring,
+                                        ) { height -> -dir * (height * 1.25f).toInt() } +
+                                            scaleIn(
+                                                initialScale = 0.62f,
+                                                animationSpec = EwMotion.SpatialSpringFloat,
+                                            ) +
+                                            fadeIn(animationSpec = tween(durationMillis = 150))
+                                        val exit = slideOutVertically(
+                                            animationSpec = EwMotion.SheetEnterSpring,
+                                        ) { height -> dir * (height * 1.25f).toInt() } +
+                                            scaleOut(
+                                                targetScale = 0.62f,
+                                                animationSpec = EwMotion.SpatialSpringFloat,
+                                            ) +
+                                            fadeOut(animationSpec = tween(durationMillis = 120))
+                                        enter.togetherWith(exit) using SizeTransform(clip = false)
+                                    },
+                                    label = "go_copy_circle_swap",
+                                ) { isCopyMode ->
+                                    val swapBlurAlpha by animateFloatAsState(
+                                        targetValue = if (transition.isRunning) 0.72f else goDragBlurAlpha,
+                                        animationSpec = tween(durationMillis = 110),
+                                        label = "go_copy_motion_blur",
+                                    )
+                                    val circleIcon = if (isCopyMode) {
+                                        Icons.Rounded.ContentCopy
+                                    } else {
+                                        Icons.AutoMirrored.Rounded.ArrowForward
+                                    }
+                                    val circleCd = if (isCopyMode) {
+                                        stringResource(R.string.copy_link)
+                                    } else {
+                                        stringResource(R.string.go_cd)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .graphicsLayer { translationY = animatedGoDragY * 0.45f }
+                                            .ewPressScale(slotInteraction, pressedScale = 1.09f)
+                                            .size(40.dp)
+                                            .clickable(
+                                                interactionSource = slotInteraction,
+                                                indication = null,
+                                                onClick = {
+                                                    if (isCopyMode) {
+                                                        val toCopy = query.ifBlank { currentUrl }
+                                                        if (toCopy.isNotBlank()) {
+                                                            tick()
+                                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                            clipboard?.setPrimaryClip(ClipData.newPlainText("url", toCopy))
+                                                            Toast.makeText(context, linkCopiedMsg, Toast.LENGTH_SHORT).show()
+                                                            onCopyCurrentUrl()
+                                                        }
+                                                    } else {
+                                                        if (settings.hapticsEnabled) {
+                                                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                                        }
+                                                        onSubmit(query)
+                                                    }
+                                                },
+                                            )
+                                            .testTag(if (isCopyMode) "search_copy_circle_button" else "search_go_button"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        // Основная чёткая кнопка — боковые стороны всегда резкие
+                                        Box(
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = circleIcon,
+                                                contentDescription = circleCd,
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        // Вертикальный мини-блюр строго по верхнему и нижнему краям
+                                        if (goVerticalOnlyBlur != null && swapBlurAlpha > 0.02f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .matchParentSize()
+                                                    .graphicsLayer {
+                                                        compositingStrategy = CompositingStrategy.Offscreen
+                                                        alpha = swapBlurAlpha
+                                                    }
+                                                    .drawWithContent {
+                                                        drawContent()
+                                                        drawRect(
+                                                            brush = goTopBottomBlurBandMask,
+                                                            blendMode = BlendMode.DstIn,
+                                                        )
+                                                    },
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .matchParentSize()
+                                                        .graphicsLayer {
+                                                            renderEffect = goVerticalOnlyBlur
+                                                        }
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primary),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = circleIcon,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -505,19 +767,37 @@ fun SearchPanelContent(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Иммерсивная стопка карточек быстрых действий (такое же пролистывание, как во вкладках)
+        // Иммерсивная стопка карточек быстрых действий на всю ширину панели с мягким растворением у краёв
+        val deckEdgeFadeBrush = remember {
+            Brush.horizontalGradient(
+                0.00f to Color.Transparent,
+                0.09f to Color.White,
+                0.91f to Color.White,
+                1.00f to Color.Transparent,
+            )
+        }
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             HorizontalPager(
                 state = pagerState,
-                contentPadding = PaddingValues(horizontal = 82.dp),
-                pageSpacing = if (settings.immersiveCardsEnabled) (-10).dp else 8.dp,
+                contentPadding = PaddingValues(horizontal = 92.dp),
+                pageSpacing = if (settings.immersiveCardsEnabled) (-8).dp else 10.dp,
                 beyondViewportPageCount = 2,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp),
+                    .height(54.dp)
+                    .graphicsLayer {
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = deckEdgeFadeBrush,
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
             ) { page ->
                 val action = quickActions[page]
                 val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
@@ -528,44 +808,39 @@ fun SearchPanelContent(
                 } else {
                     1f
                 }
-                val stackAlpha = if (settings.immersiveCardsEnabled) {
-                    (1f - absOffset * 0.28f).coerceAtLeast(0.36f)
-                } else {
-                    1f
-                }
                 val tuckX = if (settings.immersiveCardsEnabled) {
                     pageOffset * with(density) { 18.dp.toPx() }
                 } else {
                     0f
                 }
                 val tuckY = if (settings.immersiveCardsEnabled) {
-                    absOffset * with(density) { 5.dp.toPx() }
+                    absOffset * with(density) { 4.dp.toPx() }
                 } else {
                     0f
                 }
-                val tiltZ = if (settings.immersiveCardsEnabled) pageOffset * -3.5f else 0f
-                val tiltY = if (settings.immersiveCardsEnabled) pageOffset * 9f else 0f
+                val tiltZ = if (settings.immersiveCardsEnabled) pageOffset * -2.8f else 0f
+                val cardEdgeAlpha = (1f - (absOffset - 0.85f).coerceAtLeast(0f) * 0.72f).coerceIn(0.24f, 1f)
 
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(-absOffset)
                         .graphicsLayer {
-                            cameraDistance = 12f * density.density
                             scaleX = stackScale
                             scaleY = stackScale
-                            alpha = stackAlpha
                             translationX = tuckX
                             translationY = tuckY
                             rotationZ = tiltZ
-                            rotationY = tiltY
+                            alpha = cardEdgeAlpha
                         },
                     contentAlignment = Alignment.Center,
                 ) {
                     SearchDeckActionCard(
                         icon = action.icon,
                         label = action.label,
-                        isFocused = absOffset < 0.35f,
+                        absOffset = absOffset,
+                        blurEnabled = cardBlurEnabled,
+                        sideBlurEffect = sideActionBlurEffect,
                         onClick = action.onClick,
                         testTag = action.testTag,
                     )
@@ -575,6 +850,7 @@ fun SearchPanelContent(
             Spacer(modifier = Modifier.height(6.dp))
 
             Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -608,7 +884,9 @@ fun SearchPanelContent(
 
         // Подсказки, закладки и недавние сайты (любой запрос из истории можно смахнуть в сторону)
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             contentPadding = PaddingValues(bottom = 6.dp),
         ) {
@@ -684,20 +962,30 @@ fun SearchPanelContent(
 private fun SearchDeckActionCard(
     icon: ImageVector,
     label: String,
-    isFocused: Boolean,
+    absOffset: Float,
+    blurEnabled: Boolean,
+    sideBlurEffect: RenderEffect?,
     onClick: () -> Unit,
     testTag: String,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val bg by animateColorAsState(
-        targetValue = if (isFocused) {
-            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.88f)
-        } else {
-            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-        },
-        label = "search_deck_card_bg",
+    val blurAmount = absOffset.coerceIn(0f, 1f)
+    val focusT = 1f - blurAmount
+
+    val centerBg = MaterialTheme.colorScheme.surfaceContainerLowest
+    val sideBg = if (blurEnabled) {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val bg = lerp(sideBg, centerBg, focusT)
+    val fgColor = lerp(
+        MaterialTheme.colorScheme.onSurfaceVariant,
+        MaterialTheme.colorScheme.onSurface,
+        focusT,
     )
-    Row(
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
@@ -710,24 +998,63 @@ private fun SearchDeckActionCard(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 16.dp)
             .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!blurEnabled || sideBlurEffect == null) {
+            SearchDeckActionInnerRow(icon = icon, label = label, fgColor = fgColor)
+        } else {
+            if (blurAmount < 0.99f) {
+                SearchDeckActionInnerRow(
+                    icon = icon,
+                    label = label,
+                    fgColor = fgColor,
+                    modifier = Modifier.graphicsLayer { alpha = (1f - blurAmount).coerceIn(0f, 1f) },
+                )
+            }
+            if (blurAmount > 0.01f) {
+                SearchDeckActionInnerRow(
+                    icon = icon,
+                    label = label,
+                    fgColor = fgColor,
+                    modifier = Modifier.graphicsLayer {
+                        clip = true
+                        renderEffect = sideBlurEffect
+                        alpha = blurAmount
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchDeckActionInnerRow(
+    icon: ImageVector,
+    label: String,
+    fgColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isFocused) 0.96f else 0.72f),
+            tint = fgColor,
             modifier = Modifier.size(18.dp),
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
             ),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isFocused) 0.96f else 0.72f),
+            color = fgColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

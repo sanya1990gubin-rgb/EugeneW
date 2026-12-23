@@ -38,6 +38,9 @@ class BrowserPreferences(context: Context) {
     private val _tutorialCompleted = MutableStateFlow(prefs.getBoolean(KEY_TUTORIAL_COMPLETED, false))
     val tutorialCompleted: StateFlow<Boolean> = _tutorialCompleted.asStateFlow()
 
+    private val _permissionsPromptShown = MutableStateFlow(prefs.getBoolean(KEY_PERMISSIONS_PROMPT_SHOWN, false))
+    val permissionsPromptShown: StateFlow<Boolean> = _permissionsPromptShown.asStateFlow()
+
     private val _usageSecondsTotal = MutableStateFlow(prefs.getLong(KEY_USAGE_SECONDS_TOTAL, 0L))
     val usageSecondsTotal: StateFlow<Long> = _usageSecondsTotal.asStateFlow()
 
@@ -66,6 +69,14 @@ class BrowserPreferences(context: Context) {
         blockPopups = prefs.getBoolean(KEY_BLOCK_POPUPS, true),
         privacyScreenShield = prefs.getBoolean(KEY_SCREEN_SHIELD, false),
         lowEndDeviceMode = prefs.getBoolean(KEY_LOW_END_MODE, false),
+        dockOrbBlurEnabled = prefs.getBoolean(KEY_DOCK_ORB_BLUR, true),
+        backgroundDotsEnabled = prefs.getBoolean(KEY_BACKGROUND_DOTS, true),
+        animationsEnabled = prefs.getBoolean(KEY_ANIMATIONS_ENABLED, true),
+        gyroLogoPerspectiveEnabled = prefs.getBoolean(KEY_GYRO_LOGO_PERSPECTIVE, true),
+        faceDepthParallaxEnabled = prefs.getBoolean(KEY_FACE_DEPTH_PARALLAX, false),
+        allowSiteCamera = prefs.getBoolean(KEY_ALLOW_SITE_CAMERA, false),
+        allowSiteMic = prefs.getBoolean(KEY_ALLOW_SITE_MIC, false),
+        allowSiteLocation = prefs.getBoolean(KEY_ALLOW_SITE_LOCATION, false),
         homeLeftButton = HomeShortcut.fromStorage(
             prefs.getString(KEY_HOME_LEFT, null),
             fallback = HomeShortcut.SETTINGS,
@@ -107,6 +118,14 @@ class BrowserPreferences(context: Context) {
             .putBoolean(KEY_BLOCK_POPUPS, next.blockPopups)
             .putBoolean(KEY_SCREEN_SHIELD, next.privacyScreenShield)
             .putBoolean(KEY_LOW_END_MODE, next.lowEndDeviceMode)
+            .putBoolean(KEY_DOCK_ORB_BLUR, next.dockOrbBlurEnabled)
+            .putBoolean(KEY_BACKGROUND_DOTS, next.backgroundDotsEnabled)
+            .putBoolean(KEY_ANIMATIONS_ENABLED, next.animationsEnabled)
+            .putBoolean(KEY_GYRO_LOGO_PERSPECTIVE, next.gyroLogoPerspectiveEnabled)
+            .putBoolean(KEY_FACE_DEPTH_PARALLAX, next.faceDepthParallaxEnabled)
+            .putBoolean(KEY_ALLOW_SITE_CAMERA, next.allowSiteCamera)
+            .putBoolean(KEY_ALLOW_SITE_MIC, next.allowSiteMic)
+            .putBoolean(KEY_ALLOW_SITE_LOCATION, next.allowSiteLocation)
             .putString(KEY_HOME_LEFT, next.homeLeftButton.storageValue)
             .putString(KEY_HOME_RIGHT, next.homeRightButton.storageValue)
             .putString(KEY_TRANSLATE_LANG, next.translateLanguage.code)
@@ -119,6 +138,11 @@ class BrowserPreferences(context: Context) {
     fun setTutorialCompleted(completed: Boolean) {
         _tutorialCompleted.value = completed
         prefs.edit().putBoolean(KEY_TUTORIAL_COMPLETED, completed).apply()
+    }
+
+    fun setPermissionsPromptShown(shown: Boolean) {
+        _permissionsPromptShown.value = shown
+        prefs.edit().putBoolean(KEY_PERMISSIONS_PROMPT_SHOWN, shown).apply()
     }
 
     fun setUsageSecondsTotal(seconds: Long, flushToDisk: Boolean = true) {
@@ -239,12 +263,21 @@ class BrowserPreferences(context: Context) {
         const val KEY_BLOCK_POPUPS = "block_popups"
         const val KEY_SCREEN_SHIELD = "screen_shield"
         const val KEY_LOW_END_MODE = "low_end_mode"
+        const val KEY_DOCK_ORB_BLUR = "dock_orb_blur_enabled"
+        const val KEY_BACKGROUND_DOTS = "background_dots_enabled"
+        const val KEY_ANIMATIONS_ENABLED = "animations_enabled"
+        const val KEY_GYRO_LOGO_PERSPECTIVE = "gyro_logo_perspective_enabled"
+        const val KEY_FACE_DEPTH_PARALLAX = "face_depth_parallax_enabled"
+        const val KEY_ALLOW_SITE_CAMERA = "allow_site_camera"
+        const val KEY_ALLOW_SITE_MIC = "allow_site_mic"
+        const val KEY_ALLOW_SITE_LOCATION = "allow_site_location"
         const val KEY_HOME_LEFT = "home_left_shortcut"
         const val KEY_HOME_RIGHT = "home_right_shortcut"
         const val KEY_TRANSLATE_LANG = "translate_lang"
         const val KEY_SAVED_TABS_JSON = "saved_tabs_json"
         const val KEY_LAST_ACTIVE_TAB_ID = "last_active_tab_id"
         const val KEY_TUTORIAL_COMPLETED = "tutorial_completed"
+        const val KEY_PERMISSIONS_PROMPT_SHOWN = "permissions_prompt_shown"
         const val KEY_USAGE_SECONDS_TOTAL = "usage_seconds_total"
         const val KEY_DEFAULT_BROWSER_PROMPT_PENDING = "default_browser_prompt_pending"
         const val KEY_DEFAULT_BROWSER_PROMPT_DISMISSED = "default_browser_prompt_dismissed"

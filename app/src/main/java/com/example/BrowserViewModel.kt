@@ -44,6 +44,7 @@ class BrowserViewModel(
             searchEngine = preferences.searchEngine.value,
             settings = preferences.settings.value,
             tutorialStep = if (!preferences.tutorialCompleted.value) TutorialStep.WELCOME else null,
+            permissionsPromptPending = preferences.tutorialCompleted.value && !preferences.permissionsPromptShown.value,
             defaultBrowserPromptPending = preferences.defaultBrowserPromptPending.value,
         ),
     )
@@ -430,6 +431,11 @@ class BrowserViewModel(
 
             state.copy(
                 tutorialStep = next,
+                permissionsPromptPending = if (next == null && !preferences.permissionsPromptShown.value) {
+                    true
+                } else {
+                    state.permissionsPromptPending
+                },
                 isSearchExpanded = if (shouldOpenSearch) true else if (shouldCloseAll) false else state.isSearchExpanded,
                 activeSheet = when {
                     shouldOpenSettings -> ActiveSheet.SETTINGS
@@ -446,10 +452,16 @@ class BrowserViewModel(
         _uiState.update {
             it.copy(
                 tutorialStep = null,
+                permissionsPromptPending = !preferences.permissionsPromptShown.value,
                 isSearchExpanded = false,
                 activeSheet = ActiveSheet.NONE,
             )
         }
+    }
+
+    fun dismissPermissionsPrompt() {
+        preferences.setPermissionsPromptShown(true)
+        _uiState.update { it.copy(permissionsPromptPending = false) }
     }
 
     fun replayTutorial() {

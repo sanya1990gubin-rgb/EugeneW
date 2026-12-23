@@ -1,9 +1,12 @@
 package com.example
 
+import android.net.Uri
 import android.view.HapticFeedbackConstants
+import android.webkit.ValueCallback
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
@@ -32,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -62,21 +67,29 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurHost
 import com.example.core.blur.NaturalBlurSurface
+import com.example.core.data.AppUpdateChecker
 import com.example.core.model.ActiveSheet
 import com.example.core.model.DockPinState
 import com.example.core.model.HomeShortcut
 import com.example.core.model.LibrarySection
 import com.example.core.model.TutorialStep
 import com.example.core.motion.EwMotion
+import com.example.core.permissions.BrowserPermissionType
+import com.example.core.permissions.BrowserPermissionsHelper
 import com.example.core.security.BrowserSecurity
+import com.example.core.sensors.LocalDepthParallax
+import com.example.core.sensors.rememberFaceDepthTracker
 import com.example.engine.ChromiumWebViewPool
+import com.example.engine.WebFileChooserRequest
 import com.example.features.browser.BrowserScreen
+import com.example.features.browser.CustomFilePickerOverlay
 import com.example.features.dock.MorphingDock
 import com.example.features.effects.FavoriteFlyEvent
 import com.example.features.effects.FavoriteWaveFlyOverlay
 import com.example.features.home.InteractiveLogoCanvas
 import com.example.features.settings.DefaultBrowserHelper
 import com.example.features.settings.DefaultBrowserPromptDialog
+import com.example.features.settings.PermissionsPromptDialog
 import com.example.features.settings.SettingsPullMorphOverlay
 import com.example.features.tabs.TabsPullMorphOverlay
 import com.example.features.tutorial.InteractiveTutorialOverlay
@@ -97,11 +110,136 @@ fun BrowserApp(
     val context = LocalContext.current
     val view = LocalView.current
 
-    val webViewPool = remember(viewModel) { ChromiumWebViewPool(callbacks = viewModel) }
+    var activeFileChooserRequest by remember { mutableStateOf<WebFileChooserRequest?>(null) }
+    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    var permissionStatuses by remember {
+        mutableStateOf(BrowserPermissionsHelper.snapshotStatuses(context))
+    }
+    var pendingPermissionType by remember { mutableStateOf<BrowserPermissionType?>(null) }
+    var pendingEnableFaceParallax by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val requestedType = pendingPermissionType
+        val enableFaceDepthAfterGrant = pendingEnableFaceParallax
+        pendingPermissionType = null
+        pendingEnableFaceParallax = false
+        permissionStatuses = BrowserPermissionsHelper.snapshotStatuses(context)
+        if (granted && requestedType != null) {
+            when (requestedType) {
+                BrowserPermissionType.CAMERA -> viewModel.updateSettings {
+                    it.copy(
+                        allowSiteCamera = true,
+                        faceDepthParallaxEnabled = if (enableFaceDepthAfterGrant) true else it.faceDepthParallaxEnabled,
+                    )
+                }
+                BrowserPermissionType.MICROPHONE -> viewModel.updateSettings { it.copy(allowSiteMic = true) }
+                BrowserPermissionType.LOCATION -> viewModel.updateSettings { it.copy(allowSiteLocation = true) }
+                else -> {}
+            }
+        }
+    }
+
+    val handleRequestPermission: (BrowserPermissionType) -> Unit = { type ->
+        val perm = type.androidPermission
+        if (perm != null) {
+            if (BrowserPermissionsHelper.isGranted(context, type)) {
+                permissionStatuses = BrowserPermissionsHelper.snapshotStatuses(context)
+            } else {
+                pendingPermissionType = type
+                try {
+                    permissionLauncher.launch(perm)
+                } catch (_: Exception) {
+                    pendingPermissionType = null
+                }
+            }
+        }
+    }
+
+    val deliverChosenFiles: (List<Uri>) -> Unit = { uris ->
+        val cb = pendingFileCallback
+        pendingFileCallback = null
+        cb?.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+    }
+
+    val pickSingleMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        deliverChosenFiles(listOfNotNull(uri))
+    }
+
+    val pickMultipleMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(),
+    ) { uris ->
+        deliverChosenFiles(uris)
+    }
+
+    val openSingleDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        deliverChosenFiles(listOfNotNull(uri))
+    }
+
+    val openMultipleDocsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        deliverChosenFiles(uris)
+    }
+
+    val webViewPool = remember(viewModel) {
+        ChromiumWebViewPool(
+            callbacks = viewModel,
+            onFileChooserRequest = { req ->
+                activeFileChooserRequest?.callback?.onReceiveValue(null)
+                pendingFileCallback?.onReceiveValue(null)
+                pendingFileCallback = null
+                activeFileChooserRequest = req
+            },
+        )
+    }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
     var dockPinState by remember { mutableStateOf(DockPinState.BAR) }
+    var orbBackdropBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var updateState by remember {
+        mutableStateOf<AppUpdateChecker.UpdateState>(AppUpdateChecker.UpdateState.Idle)
+    }
+
+    val handleCheckForUpdates: () -> Unit = {
+        if (updateState !is AppUpdateChecker.UpdateState.Checking) {
+            updateState = AppUpdateChecker.UpdateState.Checking
+            scope.launch {
+                updateState = AppUpdateChecker.checkForUpdates()
+            }
+        }
+    }
+
+    val handleOpenSafeExternalUrl: (String) -> Unit = { rawUrl ->
+        val safeUrl = BrowserSecurity.sanitizeAndUpgradeUrl(rawUrl, httpsOnly = true)
+        if (safeUrl != null) {
+            val external = BrowserSecurity.buildSafeExternalIntent(android.net.Uri.parse(safeUrl))
+            try {
+                if (external != null) {
+                    context.startActivity(external)
+                } else {
+                    viewModel.openExternalUrl(safeUrl)
+                }
+            } catch (_: Exception) {
+                viewModel.openExternalUrl(safeUrl)
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        delay(2200L)
+        if (updateState is AppUpdateChecker.UpdateState.Idle) {
+            updateState = AppUpdateChecker.UpdateState.Checking
+            updateState = AppUpdateChecker.checkForUpdates()
+        }
+    }
 
     LaunchedEffect(activeTab.isHome, state.isAnyOverlayOpen) {
         if (activeTab.isHome || state.isAnyOverlayOpen) {
@@ -109,25 +247,39 @@ fun BrowserApp(
         }
     }
 
-    // Координаты и прогресс живого морфинга нижней полосы поиска → открытая строка поиска
-    var compactUrlPillBounds by remember { mutableStateOf(Rect.Zero) }
-    var expandedSearchPillBounds by remember { mutableStateOf(Rect.Zero) }
-    val searchMorphProgress = remember { Animatable(0f) }
-    var isSiteSearchMorphActive by remember { mutableStateOf(false) }
-
-    LaunchedEffect(state.isSearchExpanded, activeTab.isHome) {
-        if (!activeTab.isHome && compactUrlPillBounds != Rect.Zero) {
-            val target = if (state.isSearchExpanded) 1f else 0f
-            if (kotlin.math.abs(searchMorphProgress.value - target) > 0.01f) {
-                isSiteSearchMorphActive = true
-                searchMorphProgress.animateTo(target, EwMotion.SpatialSpringFloat)
-                isSiteSearchMorphActive = false
+    val orbBlurLifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(
+        orbBlurLifecycleOwner,
+        dockPinState,
+        activeTab.id,
+        activeTab.isHome,
+        state.settings.dockOrbBlurEnabled,
+        state.settings.lowEndDeviceMode,
+    ) {
+        if (dockPinState != DockPinState.BAR &&
+            !activeTab.isHome &&
+            state.settings.dockOrbBlurEnabled &&
+            !state.settings.lowEndDeviceMode
+        ) {
+            orbBlurLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    val bmp = webViewPool.captureSnapshot(activeTab.id, scale = 0.22f)
+                    if (bmp != null) {
+                        try {
+                            orbBackdropBitmap = bmp.asImageBitmap()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    delay(95L)
+                }
             }
         } else {
-            isSiteSearchMorphActive = false
-            searchMorphProgress.snapTo(if (state.isSearchExpanded) 1f else 0f)
+            orbBackdropBitmap = null
         }
     }
+
+    var compactUrlPillBounds by remember { mutableStateOf(Rect.Zero) }
+    var expandedSearchPillBounds by remember { mutableStateOf(Rect.Zero) }
 
     // Прогресс вытягивания кнопки НЕДАВНИХ вкладок
     val tabsPullProgress = remember { Animatable(0f) }
@@ -167,6 +319,7 @@ fun BrowserApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.checkDefaultBrowserStatus(DefaultBrowserHelper.isDefaultBrowser(context))
+                permissionStatuses = BrowserPermissionsHelper.snapshotStatuses(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -210,8 +363,9 @@ fun BrowserApp(
 
     val settlePullSheet: (Animatable<Float, *>, Float, ActiveSheet, Boolean) -> Unit = { anim, velocityY, sheet, isOpen ->
         val shouldOpen = when {
-            velocityY < -420f -> true
-            velocityY > 420f -> false
+            velocityY < -360f -> true
+            velocityY > 360f -> false
+            isOpen -> anim.value >= 0.68f
             else -> anim.value >= 0.30f
         }
         val springSpec = if (shouldOpen) EwMotion.PullMorphOpenSpring else EwMotion.PullMorphCloseSpring
@@ -337,21 +491,35 @@ fun BrowserApp(
         }
     }
 
-    val showDefaultBrowserPrompt = state.defaultBrowserPromptPending && state.tutorialStep == null
+    val showPermissionsPrompt = state.permissionsPromptPending && state.tutorialStep == null
+    val showDefaultBrowserPrompt = state.defaultBrowserPromptPending &&
+        state.tutorialStep == null &&
+        !showPermissionsPrompt
 
     val maxPullBlur = maxOf(
         tabsPullProgress.value,
         pinnedPullProgress.value,
         settingsPullProgress.value,
     )
-    val showMorphingUrlPill = isSiteSearchMorphActive && compactUrlPillBounds != Rect.Zero
 
+    val hasCameraPermission = permissionStatuses[BrowserPermissionType.CAMERA] == true
+    val faceDepthState = rememberFaceDepthTracker(
+        enabled = state.settings.faceDepthParallaxEnabled && state.settings.animationsEnabled,
+        hasCameraPermission = hasCameraPermission,
+    )
+
+    CompositionLocalProvider(LocalDepthParallax provides faceDepthState) {
     NaturalBlurHost(
-        isOverlayActive = state.isAnyOverlayOpen || showDefaultBrowserPrompt,
+        isOverlayActive = state.isAnyOverlayOpen ||
+            showPermissionsPrompt ||
+            showDefaultBrowserPrompt ||
+            activeFileChooserRequest != null,
         externalBlurProgress = maxPullBlur,
         blurEnabled = !state.settings.lowEndDeviceMode,
         onDismissOverlay = {
-            if (showDefaultBrowserPrompt) return@NaturalBlurHost
+            if (showPermissionsPrompt || showDefaultBrowserPrompt || activeFileChooserRequest != null) {
+                return@NaturalBlurHost
+            }
             viewModel.dismissOverlays()
             scope.launch { tabsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
             scope.launch { pinnedPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
@@ -363,13 +531,21 @@ fun BrowserApp(
             AnimatedContent(
                 targetState = activeTab.isHome,
                 transitionSpec = {
-                    (fadeIn() + scaleIn(initialScale = 0.96f, animationSpec = EwMotion.SpatialSpringFloat))
-                        .togetherWith(fadeOut() + scaleOut(targetScale = 0.97f))
+                    if (state.settings.animationsEnabled) {
+                        (fadeIn() + scaleIn(initialScale = 0.96f, animationSpec = EwMotion.SpatialSpringFloat))
+                            .togetherWith(fadeOut() + scaleOut(targetScale = 0.97f))
+                    } else {
+                        fadeIn(animationSpec = tween(0)).togetherWith(fadeOut(animationSpec = tween(0)))
+                    }
                 },
                 label = "home_browser_transition",
             ) { isHome ->
                 if (isHome) {
-                    InteractiveLogoCanvas()
+                    InteractiveLogoCanvas(
+                        showBackgroundDots = state.settings.backgroundDotsEnabled,
+                        animationsEnabled = state.settings.animationsEnabled,
+                        gyroPerspectiveEnabled = state.settings.gyroLogoPerspectiveEnabled,
+                    )
                 } else {
                     BrowserScreen(
                         tab = activeTab,
@@ -489,6 +665,16 @@ fun BrowserApp(
                     scope.launch { settingsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
                     viewModel.replayTutorial()
                 },
+                updateState = updateState,
+                onCheckForUpdates = handleCheckForUpdates,
+                onOpenExternalUrl = handleOpenSafeExternalUrl,
+                permissionStatuses = permissionStatuses,
+                onRequestPermission = handleRequestPermission,
+                isFaceTrackingActive = faceDepthState.isFaceDetected,
+                onRequestCameraForFaceDepth = {
+                    pendingEnableFaceParallax = true
+                    handleRequestPermission(BrowserPermissionType.CAMERA)
+                },
                 onDismiss = {
                     viewModel.dismissOverlays()
                     scope.launch { settingsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
@@ -496,6 +682,7 @@ fun BrowserApp(
             )
 
             // Единый нижний док + персонализируемые кнопки главного экрана
+            val dockDepthEnabled = state.settings.faceDepthParallaxEnabled && state.settings.animationsEnabled
             MorphingDock(
                 state = state,
                 dockPinState = dockPinState,
@@ -509,8 +696,10 @@ fun BrowserApp(
                 pinnedPullProgress = pinnedPullProgress.value,
                 settingsPullProgress = settingsPullProgress.value,
                 tabsButtonBounceScale = tabsButtonBounce.value,
-                urlPillAlpha = if (showMorphingUrlPill) 0f else 1f,
-                searchPillAlpha = if (showMorphingUrlPill) 0f else 1f,
+                urlPillAlpha = 1f,
+                searchPillAlpha = 1f,
+                orbBackdropBitmap = orbBackdropBitmap,
+                hasUpdateAvailable = updateState is AppUpdateChecker.UpdateState.UpdateAvailable,
                 onUrlPillBoundsChanged = { bounds -> compactUrlPillBounds = bounds },
                 onSearchPillBoundsChanged = { bounds -> expandedSearchPillBounds = bounds },
                 onPlusButtonBoundsChanged = { bounds -> plusButtonBounds = bounds },
@@ -530,6 +719,7 @@ fun BrowserApp(
                 onQueryChange = viewModel::updateSearchQuery,
                 onSubmitSearch = { input -> viewModel.submitSearch(rawInput = input) },
                 onFavoriteButtonClick = handleFavoriteButtonClick,
+                onCopyCurrentUrl = viewModel::dismissOverlays,
                 onNewTab = viewModel::createNewTab,
                 onToggleTabs = handleToggleTabs,
                 onTogglePinnedTabs = handleTogglePinnedTabs,
@@ -558,92 +748,15 @@ fun BrowserApp(
                 onSelectTranslateLanguage = viewModel::setTranslateLanguage,
                 onUpdateSettings = viewModel::updateSettings,
                 onDismiss = viewModel::dismissOverlays,
-            )
-
-            // Летящая морфирующаяся пилюля строки поиска (из нижнего дока в верх открытого поиска и обратно)
-            if (showMorphingUrlPill) {
-                val p = searchMorphProgress.value.coerceIn(0f, 1f)
-                val targetRect = if (expandedSearchPillBounds != Rect.Zero) {
-                    expandedSearchPillBounds
-                } else {
-                    val estHeightPx = with(density) { 54.dp.toPx() }
-                    val estTopPx = (compactUrlPillBounds.top - with(density) { 386.dp.toPx() }).coerceAtLeast(with(density) { 64.dp.toPx() })
-                    val estLeftPx = with(density) { 20.dp.toPx() }
-                    val estRightPx = (compactUrlPillBounds.right + with(density) { 100.dp.toPx() }).coerceAtLeast(estLeftPx + estHeightPx)
-                    Rect(estLeftPx, estTopPx, estRightPx, estTopPx + estHeightPx)
-                }
-
-                val curLeft = lerp(compactUrlPillBounds.left, targetRect.left, p)
-                val curTop = lerp(compactUrlPillBounds.top, targetRect.top, p)
-                val curWidth = lerp(compactUrlPillBounds.width, targetRect.width, p).coerceAtLeast(48f)
-                val curHeight = lerp(compactUrlPillBounds.height, targetRect.height, p).coerceAtLeast(44f)
-
-                val curWidthDp = with(density) { curWidth.toDp() }
-                val curHeightDp = with(density) { curHeight.toDp() }
-
-                NaturalBlurSurface(
-                    shape = EwShapes.Pill,
-                    elevation = NaturalBlurElevation.Nested,
-                    modifier = Modifier
-                        .offset { IntOffset(curLeft.roundToInt(), curTop.roundToInt()) }
-                        .width(curWidthDp)
-                        .height(curHeightDp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        // Компактное содержимое (иконка безопасности + домен) плавно уходит
-                        Row(
-                            modifier = Modifier.graphicsLayer { alpha = (1f - p * 1.45f).coerceIn(0f, 1f) },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (activeTab.isSecure) Icons.Rounded.Lock else Icons.Rounded.Public,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = activeTab.displayDomain.ifBlank { stringResource(R.string.search_placeholder) },
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        // Расширенное содержимое (лупа + запрос/плейсхолдер) плавно появляется
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { alpha = ((p - 0.32f) * 1.5f).coerceIn(0f, 1f) },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Start,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = state.searchQuery.ifBlank { stringResource(R.string.search_placeholder) },
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface.copy(
-                                    alpha = if (state.searchQuery.isBlank()) 0.65f else 0.95f,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                modifier = if (dockDepthEnabled) {
+                    Modifier.graphicsLayer {
+                        translationX = faceDepthState.offsetX * 5.dp.toPx()
+                        translationY = faceDepthState.offsetY * 5.dp.toPx()
                     }
-                }
-            }
+                } else {
+                    Modifier
+                },
+            )
 
             // Полноэкранная волна-вспышка и перелёт окна в кнопку недавних
             FavoriteWaveFlyOverlay(
@@ -709,6 +822,74 @@ fun BrowserApp(
                 },
                 onDismiss = viewModel::dismissDefaultBrowserPrompt,
             )
+
+            // Стартовое меню настройки разрешений браузера (после прохождения или пропуска обучения)
+            PermissionsPromptDialog(
+                visible = showPermissionsPrompt,
+                statuses = permissionStatuses,
+                hapticsEnabled = state.settings.hapticsEnabled,
+                onRequestPermission = handleRequestPermission,
+                onDismiss = viewModel::dismissPermissionsPrompt,
+            )
+
+            // Собственное размытое меню выбора файлов для сайтов (Android Photo Picker + SAF)
+            CustomFilePickerOverlay(
+                request = activeFileChooserRequest,
+                hapticsEnabled = state.settings.hapticsEnabled,
+                onPickMedia = { req ->
+                    activeFileChooserRequest = null
+                    pendingFileCallback = req.callback
+                    val mediaType = resolvePhotoPickerMediaType(req.acceptMimeTypes)
+                    val pickerReq = PickVisualMediaRequest(mediaType)
+                    try {
+                        if (req.allowMultiple) {
+                            pickMultipleMediaLauncher.launch(pickerReq)
+                        } else {
+                            pickSingleMediaLauncher.launch(pickerReq)
+                        }
+                    } catch (_: Exception) {
+                        deliverChosenFiles(emptyList())
+                    }
+                },
+                onPickDocuments = { req ->
+                    activeFileChooserRequest = null
+                    pendingFileCallback = req.callback
+                    val mimes = req.acceptMimeTypes
+                        .filter { it.contains("/") }
+                        .ifEmpty { listOf("*/*") }
+                        .toTypedArray()
+                    try {
+                        if (req.allowMultiple) {
+                            openMultipleDocsLauncher.launch(mimes)
+                        } else {
+                            openSingleDocLauncher.launch(mimes)
+                        }
+                    } catch (_: Exception) {
+                        deliverChosenFiles(emptyList())
+                    }
+                },
+                onCancel = {
+                    val req = activeFileChooserRequest
+                    activeFileChooserRequest = null
+                    req?.callback?.onReceiveValue(null)
+                },
+            )
         },
     )
+    }
+}
+
+private fun resolvePhotoPickerMediaType(
+    acceptMimeTypes: List<String>,
+): ActivityResultContracts.PickVisualMedia.VisualMediaType {
+    if (acceptMimeTypes.isEmpty()) {
+        return ActivityResultContracts.PickVisualMedia.ImageAndVideo
+    }
+    val hasImage = acceptMimeTypes.any { it.startsWith("image/", ignoreCase = true) }
+    val hasVideo = acceptMimeTypes.any { it.startsWith("video/", ignoreCase = true) }
+    return when {
+        hasImage && !hasVideo -> ActivityResultContracts.PickVisualMedia.ImageOnly
+        hasVideo && !hasImage -> ActivityResultContracts.PickVisualMedia.VideoOnly
+        else -> ActivityResultContracts.PickVisualMedia.ImageAndVideo
+    }
 }

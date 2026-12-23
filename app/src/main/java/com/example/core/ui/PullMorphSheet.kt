@@ -59,6 +59,8 @@ fun PullMorphSheet(
     modifier: Modifier = Modifier,
     sheetAlphaMultiplier: Float = 1f,
     sheetScaleMultiplier: Float = 1f,
+    ghostIconAlphaOverride: Float? = null,
+    alwaysKeepContentMounted: Boolean = false,
     content: @Composable BoxScope.(contentEase: Float, panelWidth: Dp) -> Unit,
 ) {
     if (progress <= 0.004f || sheetAlphaMultiplier <= 0.004f) return
@@ -76,7 +78,8 @@ fun PullMorphSheet(
     val centerXT = clamped * clamped * (3f - 2f * clamped)
 
     val surfaceAlpha = ((clamped / 0.11f).coerceIn(0f, 1f)) * sheetAlphaMultiplier.coerceIn(0f, 1f)
-    val ghostIconAlpha = ((1f - (clamped / 0.34f)).coerceIn(0f, 1f)) * sheetAlphaMultiplier.coerceIn(0f, 1f)
+    val ghostIconAlpha = (ghostIconAlphaOverride ?: (1f - (clamped / 0.34f)).coerceIn(0f, 1f)) *
+        sheetAlphaMultiplier.coerceIn(0f, 1f)
     val ghostIconScale = 1f + clamped * 0.42f
 
     val rawReveal = ((clamped - 0.18f) / 0.58f).coerceIn(0f, 1f)
@@ -100,17 +103,18 @@ fun PullMorphSheet(
         val endWidth = (totalWidth - 20.dp).coerceAtMost(580.dp)
         val endHeight = desiredHeight.coerceAtMost(maxAllowedHeight)
 
-        val startSize = 58.dp
+        val startWidth = 88.dp
+        val startHeight = 58.dp
 
         val stretchY = 34.dp * dampedOverscroll
         val pinchX = 8.dp * dampedOverscroll
 
-        val curWidth = (lerp(startSize, endWidth, widthT) - pinchX).coerceAtLeast(1.dp)
-        val curHeight = (lerp(startSize, endHeight, heightT) + stretchY).coerceAtLeast(1.dp)
+        val curWidth = (lerp(startWidth, endWidth, widthT) - pinchX).coerceAtLeast(1.dp)
+        val curHeight = (lerp(startHeight, endHeight, heightT) + stretchY).coerceAtLeast(1.dp)
 
         val fallbackStartX = when (fallbackStartAlignment) {
-            Alignment.Start -> 51.dp
-            Alignment.End -> totalWidth - 51.dp
+            Alignment.Start -> 62.dp
+            Alignment.End -> totalWidth - 62.dp
             else -> totalWidth / 2
         }
         val fallbackStartY = totalHeight - 43.dp
@@ -124,9 +128,9 @@ fun PullMorphSheet(
         }
         val localStartBottomY = with(density) {
             if (originButtonCenterInRoot != Offset.Zero) {
-                (originButtonCenterInRoot.y - containerOrigin.value.y).toDp() + startSize / 2
+                (originButtonCenterInRoot.y - containerOrigin.value.y).toDp() + startHeight / 2
             } else {
-                fallbackStartY + startSize / 2
+                fallbackStartY + startHeight / 2
             }
         }
 
@@ -166,7 +170,7 @@ fun PullMorphSheet(
                 )
                 .testTag(testTag),
         ) {
-            if (contentEase > 0.02f) {
+            if (alwaysKeepContentMounted || contentEase > 0.02f) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     content(contentEase, endWidth)
                 }
@@ -175,12 +179,13 @@ fun PullMorphSheet(
 
         // Иконка исходной кнопки рендерится отдельно, чтобы не искажалась масштабированием панели
         if (ghostIconAlpha > 0.02f) {
-            val iconX = with(density) { (curCenterX - startSize / 2).toPx() }
-            val iconY = with(density) { (curBottomY - curHeight / 2 - startSize / 2).toPx() }
+            val iconBoxSize = 58.dp
+            val iconX = with(density) { (curCenterX - iconBoxSize / 2).toPx() }
+            val iconY = with(density) { (curBottomY - curHeight / 2 - iconBoxSize / 2).toPx() }
             Box(
                 modifier = Modifier
                     .offset { IntOffset(iconX.roundToInt(), iconY.roundToInt()) }
-                    .size(startSize),
+                    .size(iconBoxSize),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -188,7 +193,7 @@ fun PullMorphSheet(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(26.dp)
                         .graphicsLayer {
                             alpha = ghostIconAlpha
                             scaleX = ghostIconScale

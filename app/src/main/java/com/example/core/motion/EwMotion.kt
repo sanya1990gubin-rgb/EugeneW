@@ -22,62 +22,67 @@ import androidx.compose.ui.unit.Dp
  */
 object EwMotion {
     val SpatialSpringDp: SpringSpec<Dp> = spring(
-        dampingRatio = 0.78f,
-        stiffness = 380f,
-    )
-
-    val SpatialHeightSpringDp: SpringSpec<Dp> = spring(
-        dampingRatio = 0.80f,
-        stiffness = 320f,
-    )
-
-    val SpatialSpringFloat: SpringSpec<Float> = spring(
-        dampingRatio = 0.80f,
+        dampingRatio = 0.62f,
         stiffness = 360f,
     )
 
+    val SpatialHeightSpringDp: SpringSpec<Dp> = spring(
+        dampingRatio = 0.64f,
+        stiffness = 310f,
+    )
+
+    val SpatialSpringFloat: SpringSpec<Float> = spring(
+        dampingRatio = 0.64f,
+        stiffness = 350f,
+    )
+
     val TactilePressSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.56f,
-        stiffness = 650f,
+        dampingRatio = 0.44f,
+        stiffness = 620f,
     )
 
     val GentleSpringFloat: SpringSpec<Float> = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
+        dampingRatio = 0.72f,
         stiffness = Spring.StiffnessMediumLow,
     )
 
     val BounceSpringFloat: SpringSpec<Float> = spring(
-        dampingRatio = 0.42f,
-        stiffness = 420f,
+        dampingRatio = 0.36f,
+        stiffness = 400f,
     )
 
     val SheetEnterSpring = spring<androidx.compose.ui.unit.IntOffset>(
-        dampingRatio = 0.80f,
-        stiffness = 360f,
+        dampingRatio = 0.62f,
+        stiffness = 340f,
     )
 
     val PullMorphOpenSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.76f,
-        stiffness = 320f,
+        dampingRatio = 0.60f,
+        stiffness = 300f,
     )
 
     val PullMorphCloseSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.88f,
-        stiffness = 460f,
+        dampingRatio = 0.74f,
+        stiffness = 440f,
     )
 }
 
 /**
- * Мягкое пружинное сжатие элемента при нажатии (без лишних эффектов).
+ * Мягкое пружинное увеличение элемента при нажатии с плавным возвратом при отпускании.
  */
 fun Modifier.ewPressScale(
     interactionSource: InteractionSource,
-    pressedScale: Float = 0.94f,
+    pressedScale: Float = 1.07f,
     enabled: Boolean = true,
 ): Modifier = composed {
     val isPressed by interactionSource.collectIsPressedAsState()
+    val effectiveScale = if (pressedScale < 1f) {
+        (1f + (1f - pressedScale) * 0.65f).coerceIn(1.04f, 1.12f)
+    } else {
+        pressedScale
+    }
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) pressedScale else 1f,
+        targetValue = if (isPressed && enabled) effectiveScale else 1f,
         animationSpec = EwMotion.TactilePressSpring,
         label = "ew_press_scale",
     )
@@ -88,12 +93,12 @@ fun Modifier.ewPressScale(
 }
 
 /**
- * Удобная обёртка клика с тактильным пружинным сжатием.
+ * Удобная обёртка клика с тактильным пружинным увеличением.
  */
 @Composable
 fun Modifier.ewBounceClickable(
     enabled: Boolean = true,
-    pressedScale: Float = 0.94f,
+    pressedScale: Float = 1.07f,
     indication: androidx.compose.foundation.Indication? = null,
     onClick: () -> Unit,
 ): Modifier {

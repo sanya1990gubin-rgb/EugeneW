@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -19,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -52,15 +55,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -76,10 +82,19 @@ import com.example.core.model.ThemeMode
 import com.example.core.motion.EwMotion
 import com.example.core.motion.ewPressScale
 import com.example.ui.theme.EwShapes
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private val MenuWaveSpring = spring<Float>(
+    dampingRatio = 0.56f,
+    stiffness = 360f,
+)
+
 /**
- * Содержимое меню управления внутри единого морфирующегося [com.example.features.dock.MorphingDock].
+ * Переработанное меню управления внутри единого морфирующегося [com.example.features.dock.MorphingDock]:
+ * - Сгруппированная, незагромождённая сетка (не более 3 плиток в ряд, ровные отступы 12.dp).
+ * - Пружинное волновое появление снизу вверх: нижний ряд вылетает первым,
+ *   за ним с минимальной задержкой всплывают верхние ряды.
  */
 @Composable
 fun MenuPanelContent(
@@ -88,6 +103,7 @@ fun MenuPanelContent(
     themeMode: ThemeMode,
     searchEngine: SearchEngine,
     hapticsEnabled: Boolean,
+    animationsEnabled: Boolean = true,
     dragHandleModifier: Modifier,
     onBack: () -> Unit,
     onForward: () -> Unit,
@@ -116,89 +132,117 @@ fun MenuPanelContent(
         if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
-    Column(
+    // Индексы волны снизу вверх: 0 — самый нижний ряд (появляется первым)
+    val engineWave = 0
+    val themeWave = 1
+    val pageShareWave = 2
+    val pageModeWave = 3
+    val toolsWave = if (!tab.isHome) 4 else 2
+    val hubsWave = if (!tab.isHome) 5 else 3
+    val navWave = if (!tab.isHome) 6 else 4
+
+    val minContentHeight = if (tab.isHome) 372.dp else 476.dp
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .then(dragHandleModifier)
-            .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .then(dragHandleModifier),
     ) {
-        // Верхний ряд навигации в одной пилюле
-        NaturalBlurSurface(
-            shape = EwShapes.Pill,
-            elevation = NaturalBlurElevation.Nested,
+        val needsScroll = maxHeight < minContentHeight
+        val scrollMod = if (needsScroll) {
+            Modifier.verticalScroll(rememberScrollState())
+        } else {
+            Modifier
+        }
+
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
+                .fillMaxSize()
+                .then(scrollMod)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
+        // Ряд навигации (появляется последним в волне снизу вверх)
+        MenuWaveRevealRow(bottomOrder = navWave, animationsEnabled = animationsEnabled) {
+            NaturalBlurSurface(
+                shape = EwShapes.Pill,
+                elevation = NaturalBlurElevation.Nested,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
+                    .fillMaxWidth()
+                    .height(52.dp),
             ) {
-                DockMenuIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    cd = stringResource(R.string.back_cd),
-                    enabled = tab.canGoBack,
-                    onClick = {
-                        tick()
-                        onBack()
-                        onDismiss()
-                    },
-                )
-                DockMenuIconButton(
-                    icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                    cd = stringResource(R.string.forward_cd),
-                    enabled = tab.canGoForward,
-                    onClick = {
-                        tick()
-                        onForward()
-                        onDismiss()
-                    },
-                )
-                DockMenuIconButton(
-                    icon = if (tab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                    cd = if (tab.isLoading) stringResource(R.string.stop_cd) else stringResource(R.string.reload_cd),
-                    enabled = !tab.isHome,
-                    onClick = {
-                        tick()
-                        onReloadOrStop()
-                        onDismiss()
-                    },
-                )
-                DockMenuIconButton(
-                    icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                    cd = if (isBookmarked) stringResource(R.string.bookmark_remove) else stringResource(R.string.bookmark_add),
-                    enabled = !tab.isHome,
-                    iconScale = bookmarkBounce.value,
-                    animateIcon = true,
-                    onClick = {
-                        tick()
-                        scope.launch {
-                            bookmarkBounce.snapTo(0.72f)
-                            bookmarkBounce.animateTo(1f, EwMotion.BounceSpringFloat)
-                        }
-                        onToggleBookmark()
-                    },
-                )
-                DockMenuIconButton(
-                    icon = Icons.Rounded.Home,
-                    cd = stringResource(R.string.home_cd),
-                    enabled = true,
-                    onClick = {
-                        tick()
-                        onHome()
-                    },
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DockMenuIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        cd = stringResource(R.string.back_cd),
+                        enabled = tab.canGoBack,
+                        onClick = {
+                            tick()
+                            onBack()
+                            onDismiss()
+                        },
+                    )
+                    DockMenuIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                        cd = stringResource(R.string.forward_cd),
+                        enabled = tab.canGoForward,
+                        onClick = {
+                            tick()
+                            onForward()
+                            onDismiss()
+                        },
+                    )
+                    DockMenuIconButton(
+                        icon = if (tab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                        cd = if (tab.isLoading) stringResource(R.string.stop_cd) else stringResource(R.string.reload_cd),
+                        enabled = !tab.isHome,
+                        onClick = {
+                            tick()
+                            onReloadOrStop()
+                            onDismiss()
+                        },
+                    )
+                    DockMenuIconButton(
+                        icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        cd = if (isBookmarked) stringResource(R.string.bookmark_remove) else stringResource(R.string.bookmark_add),
+                        enabled = !tab.isHome,
+                        iconScale = bookmarkBounce.value,
+                        animateIcon = true,
+                        onClick = {
+                            tick()
+                            if (animationsEnabled) {
+                                scope.launch {
+                                    bookmarkBounce.snapTo(0.72f)
+                                    bookmarkBounce.animateTo(1f, EwMotion.BounceSpringFloat)
+                                }
+                            }
+                            onToggleBookmark()
+                        },
+                    )
+                    DockMenuIconButton(
+                        icon = Icons.Rounded.Home,
+                        cd = stringResource(R.string.home_cd),
+                        enabled = true,
+                        onClick = {
+                            tick()
+                            onHome()
+                        },
+                    )
+                }
             }
         }
 
-        // Основные разделы и функции сеткой
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Основные разделы (3 чистые плитки)
+        MenuWaveRevealRow(bottomOrder = hubsWave, animationsEnabled = animationsEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 DockMenuActionTile(
                     icon = Icons.Rounded.Add,
                     label = stringResource(R.string.new_tab),
@@ -227,7 +271,14 @@ fun MenuPanelContent(
                     modifier = Modifier.weight(1f),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        }
+
+        // Инструменты (3 чистые плитки)
+        MenuWaveRevealRow(bottomOrder = toolsWave, animationsEnabled = animationsEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 DockMenuActionTile(
                     icon = Icons.Rounded.Download,
                     label = stringResource(R.string.downloads_title),
@@ -267,9 +318,16 @@ fun MenuPanelContent(
                         .testTag("menu_settings_tile"),
                 )
             }
-            if (!tab.isHome) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DockMenuActionTile(
+        }
+
+        // Действия текущей страницы (только на сайтах, по 2 удобные кнопки в ряд)
+        if (!tab.isHome) {
+            MenuWaveRevealRow(bottomOrder = pageModeWave, animationsEnabled = animationsEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DockMenuCompactActionPill(
                         icon = Icons.Rounded.PushPin,
                         label = if (tab.isPinned) {
                             stringResource(R.string.unpin_tab)
@@ -285,7 +343,7 @@ fun MenuPanelContent(
                             .weight(1f)
                             .testTag("menu_pin_tab_tile"),
                     )
-                    DockMenuActionTile(
+                    DockMenuCompactActionPill(
                         icon = if (tab.isDesktopMode) Icons.Rounded.PhoneAndroid else Icons.Rounded.DesktopWindows,
                         label = if (tab.isDesktopMode) {
                             stringResource(R.string.mobile_mode)
@@ -299,7 +357,15 @@ fun MenuPanelContent(
                         },
                         modifier = Modifier.weight(1f),
                     )
-                    DockMenuActionTile(
+                }
+            }
+
+            MenuWaveRevealRow(bottomOrder = pageShareWave, animationsEnabled = animationsEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DockMenuCompactActionPill(
                         icon = Icons.Rounded.ContentCopy,
                         label = stringResource(R.string.copy_link),
                         onClick = {
@@ -310,7 +376,7 @@ fun MenuPanelContent(
                         },
                         modifier = Modifier.weight(1f),
                     )
-                    DockMenuActionTile(
+                    DockMenuCompactActionPill(
                         icon = Icons.Rounded.Share,
                         label = stringResource(R.string.share_cd),
                         onClick = {
@@ -325,72 +391,115 @@ fun MenuPanelContent(
         }
 
         // Выбор темы
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = stringResource(R.string.theme_label),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 6.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                DockSelectorPill(
-                    label = stringResource(R.string.theme_system),
-                    selected = themeMode == ThemeMode.SYSTEM,
-                    onClick = {
-                        tick()
-                        onSelectTheme(ThemeMode.SYSTEM)
-                    },
-                    modifier = Modifier.weight(1f),
+        MenuWaveRevealRow(bottomOrder = themeWave, animationsEnabled = animationsEnabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.theme_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 6.dp),
                 )
-                DockSelectorPill(
-                    label = stringResource(R.string.theme_light),
-                    selected = themeMode == ThemeMode.LIGHT,
-                    onClick = {
-                        tick()
-                        onSelectTheme(ThemeMode.LIGHT)
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                DockSelectorPill(
-                    label = stringResource(R.string.theme_dark),
-                    selected = themeMode == ThemeMode.DARK,
-                    onClick = {
-                        tick()
-                        onSelectTheme(ThemeMode.DARK)
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
-        // Выбор поисковой системы
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = stringResource(R.string.search_engine_label),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 6.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                SearchEngine.entries.forEach { engine ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     DockSelectorPill(
-                        label = engine.displayName,
-                        selected = engine == searchEngine,
+                        label = stringResource(R.string.theme_system),
+                        selected = themeMode == ThemeMode.SYSTEM,
                         onClick = {
                             tick()
-                            onSelectSearchEngine(engine)
+                            onSelectTheme(ThemeMode.SYSTEM)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    DockSelectorPill(
+                        label = stringResource(R.string.theme_light),
+                        selected = themeMode == ThemeMode.LIGHT,
+                        onClick = {
+                            tick()
+                            onSelectTheme(ThemeMode.LIGHT)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    DockSelectorPill(
+                        label = stringResource(R.string.theme_dark),
+                        selected = themeMode == ThemeMode.DARK,
+                        onClick = {
+                            tick()
+                            onSelectTheme(ThemeMode.DARK)
                         },
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
         }
+
+        // Выбор поисковой системы (самый нижний ряд — появляется первым!)
+        MenuWaveRevealRow(bottomOrder = engineWave, animationsEnabled = animationsEnabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.search_engine_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SearchEngine.entries.forEach { engine ->
+                        DockSelectorPill(
+                            label = engine.displayName,
+                            selected = engine == searchEngine,
+                            onClick = {
+                                tick()
+                                onSelectSearchEngine(engine)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    }
+}
+
+@Composable
+private fun MenuWaveRevealRow(
+    bottomOrder: Int,
+    animationsEnabled: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val progress = remember { Animatable(if (animationsEnabled) 0f else 1f) }
+    val risePx = with(LocalDensity.current) { 26.dp.toPx() }
+
+    LaunchedEffect(animationsEnabled) {
+        if (!animationsEnabled) {
+            progress.snapTo(1f)
+        } else {
+            delay(bottomOrder * 38L)
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = MenuWaveSpring,
+            )
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val p = progress.value
+                val s = 0.80f + 0.20f * p
+                scaleX = s
+                scaleY = s
+                translationY = (1f - p) * risePx
+                alpha = p.coerceIn(0f, 1f)
+                transformOrigin = TransformOrigin(0.5f, 1f)
+            },
+    ) {
+        content()
     }
 }
 
@@ -407,7 +516,7 @@ private fun DockMenuIconButton(
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .ewPressScale(interactionSource, pressedScale = 0.84f, enabled = enabled)
+            .ewPressScale(interactionSource, pressedScale = 1.12f, enabled = enabled)
             .size(48.dp)
             .clip(EwShapes.Pill)
             .clickable(
@@ -472,7 +581,7 @@ private fun DockMenuActionTile(
     val bgColor by animateColorAsState(
         targetValue = when {
             highlighted -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 0.06f else 0.03f)
+            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 0.065f else 0.03f)
         },
         label = "menu_tile_bg",
     )
@@ -484,7 +593,8 @@ private fun DockMenuActionTile(
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .ewPressScale(interactionSource, pressedScale = 0.92f, enabled = enabled)
+            .ewPressScale(interactionSource, pressedScale = 1.06f, enabled = enabled)
+            .height(64.dp)
             .clip(EwShapes.Card)
             .background(bgColor)
             .clickable(
@@ -493,7 +603,7 @@ private fun DockMenuActionTile(
                 enabled = enabled,
                 onClick = onClick,
             )
-            .padding(horizontal = 6.dp, vertical = 11.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -501,12 +611,67 @@ private fun DockMenuActionTile(
             imageVector = icon,
             contentDescription = null,
             tint = contentColor,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(21.dp),
         )
         Spacer(modifier = Modifier.height(5.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DockMenuCompactActionPill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val bgColor by animateColorAsState(
+        targetValue = if (highlighted) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.065f)
+        },
+        label = "menu_compact_pill_bg",
+    )
+    val contentColor = if (highlighted) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Row(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .ewPressScale(interactionSource, pressedScale = 1.05f)
+            .height(42.dp)
+            .clip(EwShapes.Card)
+            .background(bgColor)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -526,7 +691,7 @@ private fun DockSelectorPill(
         targetValue = if (selected) {
             MaterialTheme.colorScheme.primary
         } else {
-            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.065f)
         },
         label = "selector_pill_bg",
     )
@@ -541,8 +706,8 @@ private fun DockSelectorPill(
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .ewPressScale(interactionSource, pressedScale = 0.92f)
-            .height(40.dp)
+            .ewPressScale(interactionSource, pressedScale = 1.06f)
+            .height(38.dp)
             .clip(EwShapes.Pill)
             .background(bgColor)
             .clickable(

@@ -2,7 +2,15 @@ package com.example.features.settings
 
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -22,28 +30,43 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderCopy
+import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Https
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,30 +75,54 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.data.AppUpdateChecker
 import com.example.core.model.BrowserSettings
 import com.example.core.model.HomeShortcut
 import com.example.core.model.TranslateLanguage
+import com.example.core.motion.EwMotion
 import com.example.core.motion.ewPressScale
+import com.example.core.permissions.BrowserPermissionType
+import com.example.core.permissions.BrowserPermissionsHelper
 import com.example.ui.theme.EwShapes
 
+private enum class SettingsFolder {
+    INTERFACE,
+    PERFORMANCE,
+    SECURITY,
+    PERMISSIONS,
+    UPDATES_ABOUT,
+}
+
 /**
- * Меню настроек: персонализация кнопок главного экрана, производительность (режим без блюра),
- * протоколы безопасности, очистка cookie/кэша, язык перевода и переключатели всех функций браузера.
+ * Меню настроек, структурированное по папкам (категориям):
+ * - Интерфейс и кнопки
+ * - Производительность и блюр
+ * - Безопасность и сайты
+ * - Обновления и о браузере (GitHub)
  */
 @Composable
 fun SettingsPanelContent(
@@ -85,19 +132,125 @@ fun SettingsPanelContent(
     onSelectTranslateLanguage: (TranslateLanguage) -> Unit,
     onClearSiteData: () -> Unit,
     onReplayTutorial: () -> Unit = {},
+    updateState: AppUpdateChecker.UpdateState = AppUpdateChecker.UpdateState.Idle,
+    onCheckForUpdates: () -> Unit = {},
+    onOpenExternalUrl: (String) -> Unit = {},
+    permissionStatuses: Map<BrowserPermissionType, Boolean> = emptyMap(),
+    onRequestPermission: (BrowserPermissionType) -> Unit = {},
+    isFaceTrackingActive: Boolean = false,
+    onRequestCameraForFaceDepth: () -> Unit = {},
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     showDragPill: Boolean = false,
     revealProgress: Float = 1f,
+    isSheetClosed: Boolean = false,
+    sheetProgressProvider: (() -> Float)? = null,
+    onSheetDragStart: (() -> Unit)? = null,
+    onSheetDragDelta: ((Float) -> Unit)? = null,
+    onSheetDragEnd: ((Float) -> Unit)? = null,
 ) {
     val view = LocalView.current
     val context = LocalContext.current
     val clearedMsg = stringResource(R.string.site_data_cleared)
+    var selectedFolder by remember { mutableStateOf<SettingsFolder?>(null) }
+    val scrollState = rememberScrollState()
+
+    val currentProgressProvider by rememberUpdatedState(sheetProgressProvider)
+    val currentOnSheetDragStart by rememberUpdatedState(onSheetDragStart)
+    val currentOnSheetDragDelta by rememberUpdatedState(onSheetDragDelta)
+    val currentOnSheetDragEnd by rememberUpdatedState(onSheetDragEnd)
+
+    LaunchedEffect(isSheetClosed) {
+        if (isSheetClosed) {
+            selectedFolder = null
+        }
+    }
+
+    LaunchedEffect(selectedFolder) {
+        scrollState.scrollTo(0)
+    }
+
+    BackHandler(enabled = selectedFolder != null) {
+        selectedFolder = null
+    }
+
+    val sheetNestedScroll = remember(scrollState) {
+        object : NestedScrollConnection {
+            private var draggingSheet = false
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val deltaCb = currentOnSheetDragDelta ?: return Offset.Zero
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                val progressNow = currentProgressProvider?.invoke() ?: 1f
+                if (draggingSheet || (progressNow < 0.995f && available.y != 0f)) {
+                    if (!draggingSheet) {
+                        draggingSheet = true
+                        currentOnSheetDragStart?.invoke()
+                    }
+                    deltaCb(available.y)
+                    return Offset(0f, available.y)
+                }
+                if (scrollState.value == 0 && available.y > 0f) {
+                    draggingSheet = true
+                    currentOnSheetDragStart?.invoke()
+                    deltaCb(available.y)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                val deltaCb = currentOnSheetDragDelta ?: return Offset.Zero
+                if (source == NestedScrollSource.UserInput && scrollState.value == 0 && available.y > 0f) {
+                    if (!draggingSheet) {
+                        draggingSheet = true
+                        currentOnSheetDragStart?.invoke()
+                    }
+                    deltaCb(available.y)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (draggingSheet) {
+                    draggingSheet = false
+                    currentOnSheetDragEnd?.invoke(available.y)
+                    return available
+                }
+                val progressNow = currentProgressProvider?.invoke() ?: 1f
+                if (progressNow < 0.995f && currentOnSheetDragEnd != null) {
+                    currentOnSheetDragEnd?.invoke(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val tick = {
+        if (settings.hapticsEnabled) {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
+    val headerTitle = when (selectedFolder) {
+        null -> stringResource(R.string.settings_title)
+        SettingsFolder.INTERFACE -> stringResource(R.string.settings_folder_interface)
+        SettingsFolder.PERFORMANCE -> stringResource(R.string.settings_folder_performance)
+        SettingsFolder.SECURITY -> stringResource(R.string.settings_folder_security)
+        SettingsFolder.PERMISSIONS -> stringResource(R.string.settings_folder_permissions)
+        SettingsFolder.UPDATES_ABOUT -> stringResource(R.string.settings_folder_updates)
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = if (showDragPill) 10.dp else 14.dp),
+            .padding(12.dp),
     ) {
         Column(
             modifier = Modifier
@@ -119,23 +272,45 @@ fun SettingsPanelContent(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (selectedFolder != null) {
+                    val backInteraction = remember { MutableInteractionSource() }
+                    IconButton(
+                        onClick = {
+                            tick()
+                            selectedFolder = null
+                        },
+                        interactionSource = backInteraction,
+                        modifier = Modifier
+                            .ewPressScale(backInteraction, pressedScale = 1.08f)
+                            .testTag("settings_back_folder_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.back_cd),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
                 Text(
-                    text = stringResource(R.string.settings_title),
+                    text = headerTitle,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = 6.dp),
+                        .padding(start = if (selectedFolder != null) 2.dp else 6.dp),
                 )
                 val closeInteraction = remember { MutableInteractionSource() }
                 IconButton(
                     onClick = {
-                        if (settings.hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        tick()
                         onDismiss()
                     },
                     interactionSource = closeInteraction,
                     modifier = Modifier
-                        .ewPressScale(closeInteraction, pressedScale = 0.85f)
+                        .ewPressScale(closeInteraction, pressedScale = 1.08f)
                         .testTag("settings_close_button"),
                 ) {
                     Icon(
@@ -150,340 +325,822 @@ fun SettingsPanelContent(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        Column(
+        Box(
             modifier = Modifier
                 .weight(1f)
+                .fillMaxWidth()
                 .graphicsLayer {
                     translationY = (1f - revealProgress) * 18f
                 }
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .then(
+                    if (onSheetDragDelta != null) Modifier.nestedScroll(sheetNestedScroll) else Modifier,
+                ),
         ) {
-            // 1. Персонализация кнопок главного экрана
-            SettingsSectionLabel(stringResource(R.string.home_buttons_title))
-            ShortcutSelectorRow(
-                label = stringResource(R.string.home_slot_left),
-                selected = settings.homeLeftButton,
-                hapticsEnabled = settings.hapticsEnabled,
-                tagPrefix = "home_left",
-                onSelect = { shortcut ->
-                    onUpdateSettings { it.copy(homeLeftButton = shortcut) }
+            AnimatedContent(
+                targetState = selectedFolder,
+                transitionSpec = {
+                    val enteringFolder = targetState != null && initialState == null
+                    val enter = slideInHorizontally(
+                        animationSpec = EwMotion.SheetEnterSpring,
+                    ) { width -> if (enteringFolder) width / 3 else -width / 3 } +
+                        fadeIn(animationSpec = tween(durationMillis = 160))
+                    val exit = slideOutHorizontally(
+                        animationSpec = EwMotion.SheetEnterSpring,
+                    ) { width -> if (enteringFolder) -width / 3 else width / 3 } +
+                        fadeOut(animationSpec = tween(durationMillis = 120))
+                    enter.togetherWith(exit)
                 },
-            )
-            ShortcutSelectorRow(
-                label = stringResource(R.string.home_slot_right),
-                selected = settings.homeRightButton,
-                hapticsEnabled = settings.hapticsEnabled,
-                tagPrefix = "home_right",
-                onSelect = { shortcut ->
-                    onUpdateSettings { it.copy(homeRightButton = shortcut) }
-                },
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // 2. Производительность (режим для слабых устройств без блюра)
-            SettingsSectionLabel(stringResource(R.string.performance_section_title))
-            SettingToggleRow(
-                icon = Icons.Rounded.Speed,
-                title = stringResource(R.string.settings_low_end_mode),
-                description = stringResource(R.string.settings_low_end_mode_desc),
-                checked = settings.lowEndDeviceMode,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_low_end_mode",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(lowEndDeviceMode = enabled) }
-                },
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // 3. Протоколы безопасности
-            SettingsSectionLabel(stringResource(R.string.security_section_title))
-            SettingToggleRow(
-                icon = Icons.Rounded.Https,
-                title = stringResource(R.string.settings_https_only),
-                description = stringResource(R.string.settings_https_only_desc),
-                checked = settings.httpsOnlyMode,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_https_only",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(httpsOnlyMode = enabled) }
-                },
-            )
-            SettingToggleRow(
-                icon = Icons.Rounded.Security,
-                title = stringResource(R.string.settings_safe_browsing),
-                description = stringResource(R.string.settings_safe_browsing_desc),
-                checked = settings.safeBrowsingEnabled,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_safe_browsing",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(safeBrowsingEnabled = enabled) }
-                },
-            )
-            SettingToggleRow(
-                icon = Icons.Rounded.Block,
-                title = stringResource(R.string.settings_block_popups),
-                description = stringResource(R.string.settings_block_popups_desc),
-                checked = settings.blockPopups,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_block_popups",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(blockPopups = enabled) }
-                },
-            )
-            SettingToggleRow(
-                icon = Icons.Rounded.Cookie,
-                title = stringResource(R.string.settings_cookies),
-                description = stringResource(R.string.settings_cookies_desc),
-                checked = settings.thirdPartyCookies,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_cookies",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(thirdPartyCookies = enabled) }
-                },
-            )
-            SettingToggleRow(
-                icon = Icons.Rounded.PrivacyTip,
-                title = stringResource(R.string.settings_screen_shield),
-                description = stringResource(R.string.settings_screen_shield_desc),
-                checked = settings.privacyScreenShield,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_screen_shield",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(privacyScreenShield = enabled) }
-                },
-            )
-
-            // Кнопка очистки cookie и кэша
-            val clearDataInteraction = remember { MutableInteractionSource() }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .ewPressScale(clearDataInteraction, pressedScale = 0.97f)
-                    .clip(EwShapes.Card)
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                    .clickable(
-                        interactionSource = clearDataInteraction,
-                        indication = null,
-                        onClick = {
-                            if (settings.hapticsEnabled) {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                label = "settings_folder_navigation",
+            ) { folder ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when (folder) {
+                        null -> {
+                            val hasUpdate = updateState is AppUpdateChecker.UpdateState.UpdateAvailable
+                            val updatesDesc = if (updateState is AppUpdateChecker.UpdateState.UpdateAvailable) {
+                                stringResource(
+                                    R.string.settings_folder_updates_available_desc,
+                                    updateState.latestVersion,
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.settings_folder_updates_desc,
+                                    AppUpdateChecker.currentVersionName,
+                                )
                             }
-                            onClearSiteData()
-                            Toast.makeText(context, clearedMsg, Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                    .testTag("clear_site_data_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CleaningServices,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.clear_site_data),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
 
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // 3. Язык перевода
-            SettingsSectionLabel(stringResource(R.string.translate_lang_label))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                TranslateLanguage.entries.forEach { lang ->
-                    val selected = lang == settings.translateLanguage
-                    val bg by animateColorAsState(
-                        targetValue = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-                        },
-                        label = "lang_pill_bg",
-                    )
-                    val fg by animateColorAsState(
-                        targetValue = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        label = "lang_pill_fg",
-                    )
-                    val pillInteraction = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .ewPressScale(pillInteraction, pressedScale = 0.92f)
-                            .height(38.dp)
-                            .clip(EwShapes.Pill)
-                            .background(bg)
-                            .clickable(
-                                interactionSource = pillInteraction,
-                                indication = null,
+                            SettingsFolderCard(
+                                icon = Icons.Rounded.Tune,
+                                title = stringResource(R.string.settings_folder_interface),
+                                description = stringResource(R.string.settings_folder_interface_desc),
+                                testTag = "settings_folder_interface",
                                 onClick = {
-                                    if (settings.hapticsEnabled) {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    }
-                                    onSelectTranslateLanguage(lang)
+                                    tick()
+                                    selectedFolder = SettingsFolder.INTERFACE
                                 },
                             )
-                            .testTag("translate_lang_${lang.code}"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = lang.shortLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = fg,
-                        )
+                            SettingsFolderCard(
+                                icon = Icons.Rounded.BlurOn,
+                                title = stringResource(R.string.settings_folder_performance),
+                                description = stringResource(R.string.settings_folder_performance_desc),
+                                testTag = "settings_folder_performance",
+                                onClick = {
+                                    tick()
+                                    selectedFolder = SettingsFolder.PERFORMANCE
+                                },
+                            )
+                            SettingsFolderCard(
+                                icon = Icons.Rounded.Security,
+                                title = stringResource(R.string.settings_folder_security),
+                                description = stringResource(R.string.settings_folder_security_desc),
+                                testTag = "settings_folder_security",
+                                onClick = {
+                                    tick()
+                                    selectedFolder = SettingsFolder.SECURITY
+                                },
+                            )
+                            SettingsFolderCard(
+                                icon = Icons.Rounded.Shield,
+                                title = stringResource(R.string.settings_folder_permissions),
+                                description = stringResource(R.string.settings_folder_permissions_desc),
+                                testTag = "settings_folder_permissions",
+                                onClick = {
+                                    tick()
+                                    selectedFolder = SettingsFolder.PERMISSIONS
+                                },
+                            )
+                            SettingsFolderCard(
+                                icon = Icons.Rounded.SystemUpdate,
+                                title = stringResource(R.string.settings_folder_updates),
+                                description = updatesDesc,
+                                showBadgeDot = hasUpdate,
+                                highlightDescription = hasUpdate,
+                                testTag = "settings_folder_updates",
+                                onClick = {
+                                    tick()
+                                    selectedFolder = SettingsFolder.UPDATES_ABOUT
+                                },
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
+
+                        SettingsFolder.INTERFACE -> {
+                            SettingsSectionLabel(stringResource(R.string.home_buttons_title))
+                            ShortcutSelectorRow(
+                                label = stringResource(R.string.home_slot_left),
+                                selected = settings.homeLeftButton,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                tagPrefix = "home_left",
+                                onSelect = { shortcut ->
+                                    onUpdateSettings { it.copy(homeLeftButton = shortcut) }
+                                },
+                            )
+                            ShortcutSelectorRow(
+                                label = stringResource(R.string.home_slot_right),
+                                selected = settings.homeRightButton,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                tagPrefix = "home_right",
+                                onSelect = { shortcut ->
+                                    onUpdateSettings { it.copy(homeRightButton = shortcut) }
+                                },
+                            )
+
+                            Spacer(modifier = Modifier.height(2.dp))
+                            SettingsSectionLabel(stringResource(R.string.translate_lang_label))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                TranslateLanguage.entries.forEach { lang ->
+                                    val selected = lang == settings.translateLanguage
+                                    val bg by animateColorAsState(
+                                        targetValue = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                        },
+                                        label = "lang_pill_bg",
+                                    )
+                                    val fg by animateColorAsState(
+                                        targetValue = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        label = "lang_pill_fg",
+                                    )
+                                    val pillInteraction = remember { MutableInteractionSource() }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .ewPressScale(pillInteraction, pressedScale = 1.07f)
+                                            .height(38.dp)
+                                            .clip(EwShapes.Pill)
+                                            .background(bg)
+                                            .clickable(
+                                                interactionSource = pillInteraction,
+                                                indication = null,
+                                                onClick = {
+                                                    tick()
+                                                    onSelectTranslateLanguage(lang)
+                                                },
+                                            )
+                                            .testTag("translate_lang_${lang.code}"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = lang.shortLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = fg,
+                                        )
+                                    }
+                                }
+                            }
+
+                            SettingToggleRow(
+                                icon = Icons.Rounded.AutoAwesome,
+                                title = stringResource(R.string.settings_particles),
+                                description = stringResource(R.string.settings_particles_desc),
+                                checked = settings.particleAnimationsEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_particles",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(particleAnimationsEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.TouchApp,
+                                title = stringResource(R.string.settings_hold_dock),
+                                description = stringResource(R.string.settings_hold_dock_desc),
+                                checked = settings.holdToHideDockEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_hold_dock",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(holdToHideDockEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Layers,
+                                title = stringResource(R.string.settings_immersive_cards),
+                                description = stringResource(R.string.settings_immersive_cards_desc),
+                                checked = settings.immersiveCardsEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_immersive_cards",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(immersiveCardsEnabled = enabled) }
+                                },
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+
+                        SettingsFolder.PERFORMANCE -> {
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Grain,
+                                title = stringResource(R.string.settings_background_dots),
+                                description = stringResource(R.string.settings_background_dots_desc),
+                                checked = settings.backgroundDotsEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_background_dots",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(backgroundDotsEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Animation,
+                                title = stringResource(R.string.settings_animations),
+                                description = stringResource(R.string.settings_animations_desc),
+                                checked = settings.animationsEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_animations",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(animationsEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.ScreenRotation,
+                                title = stringResource(R.string.settings_gyro_logo),
+                                description = stringResource(R.string.settings_gyro_logo_desc),
+                                checked = settings.gyroLogoPerspectiveEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_gyro_logo",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(gyroLogoPerspectiveEnabled = enabled) }
+                                },
+                            )
+                            val hasCameraPerm = permissionStatuses[BrowserPermissionType.CAMERA] == true
+                            val faceDepthDesc = when {
+                                settings.faceDepthParallaxEnabled && isFaceTrackingActive ->
+                                    stringResource(R.string.settings_face_depth_active)
+                                !hasCameraPerm ->
+                                    stringResource(R.string.settings_face_depth_perm_hint)
+                                else ->
+                                    stringResource(R.string.settings_face_depth_desc)
+                            }
+                            SettingToggleRow(
+                                icon = Icons.Rounded.CenterFocusStrong,
+                                title = stringResource(R.string.settings_face_depth),
+                                description = faceDepthDesc,
+                                checked = settings.faceDepthParallaxEnabled && hasCameraPerm,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_face_depth",
+                                onCheckedChange = { enabled ->
+                                    if (enabled) {
+                                        if (hasCameraPerm) {
+                                            onUpdateSettings { it.copy(faceDepthParallaxEnabled = true) }
+                                        } else {
+                                            onRequestCameraForFaceDepth()
+                                        }
+                                    } else {
+                                        onUpdateSettings { it.copy(faceDepthParallaxEnabled = false) }
+                                    }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Speed,
+                                title = stringResource(R.string.settings_low_end_mode),
+                                description = stringResource(R.string.settings_low_end_mode_desc),
+                                checked = settings.lowEndDeviceMode,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_low_end_mode",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(lowEndDeviceMode = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.BlurOn,
+                                title = stringResource(R.string.settings_dock_orb_blur),
+                                description = stringResource(R.string.settings_dock_orb_blur_desc),
+                                checked = settings.dockOrbBlurEnabled && !settings.lowEndDeviceMode,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_dock_orb_blur",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings {
+                                        it.copy(
+                                            dockOrbBlurEnabled = enabled,
+                                            lowEndDeviceMode = if (enabled) false else it.lowEndDeviceMode,
+                                        )
+                                    }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Vibration,
+                                title = stringResource(R.string.settings_haptics),
+                                description = stringResource(R.string.settings_haptics_desc),
+                                checked = settings.hapticsEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_haptics",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(hapticsEnabled = enabled) }
+                                },
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+
+                        SettingsFolder.SECURITY -> {
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Https,
+                                title = stringResource(R.string.settings_https_only),
+                                description = stringResource(R.string.settings_https_only_desc),
+                                checked = settings.httpsOnlyMode,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_https_only",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(httpsOnlyMode = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Security,
+                                title = stringResource(R.string.settings_safe_browsing),
+                                description = stringResource(R.string.settings_safe_browsing_desc),
+                                checked = settings.safeBrowsingEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_safe_browsing",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(safeBrowsingEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Block,
+                                title = stringResource(R.string.settings_block_popups),
+                                description = stringResource(R.string.settings_block_popups_desc),
+                                checked = settings.blockPopups,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_block_popups",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(blockPopups = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Cookie,
+                                title = stringResource(R.string.settings_cookies),
+                                description = stringResource(R.string.settings_cookies_desc),
+                                checked = settings.thirdPartyCookies,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_cookies",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(thirdPartyCookies = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.PrivacyTip,
+                                title = stringResource(R.string.settings_screen_shield),
+                                description = stringResource(R.string.settings_screen_shield_desc),
+                                checked = settings.privacyScreenShield,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_screen_shield",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(privacyScreenShield = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Code,
+                                title = stringResource(R.string.settings_js),
+                                description = stringResource(R.string.settings_js_desc),
+                                checked = settings.javaScriptEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_js",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(javaScriptEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.History,
+                                title = stringResource(R.string.settings_history),
+                                description = stringResource(R.string.settings_history_desc),
+                                checked = settings.saveHistory,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_history",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(saveHistory = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.ZoomIn,
+                                title = stringResource(R.string.settings_zoom),
+                                description = stringResource(R.string.settings_zoom_desc),
+                                checked = settings.zoomEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_zoom",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(zoomEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.DesktopWindows,
+                                title = stringResource(R.string.settings_desktop_default),
+                                description = stringResource(R.string.settings_desktop_default_desc),
+                                checked = settings.desktopByDefault,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_desktop_default",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(desktopByDefault = enabled) }
+                                },
+                            )
+                            SettingsActionButton(
+                                icon = Icons.Rounded.CleaningServices,
+                                label = stringResource(R.string.clear_site_data),
+                                isPrimary = false,
+                                testTag = "clear_site_data_button",
+                                onClick = {
+                                    tick()
+                                    onClearSiteData()
+                                    Toast.makeText(context, clearedMsg, Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+
+                        SettingsFolder.PERMISSIONS -> {
+                            SettingsSectionLabel(stringResource(R.string.permission_allow_sites_label))
+                            BrowserPermissionType.entries.forEach { permType ->
+                                val isGranted = permissionStatuses[permType] == true
+                                val siteToggle: Boolean? = when (permType) {
+                                    BrowserPermissionType.CAMERA -> settings.allowSiteCamera
+                                    BrowserPermissionType.MICROPHONE -> settings.allowSiteMic
+                                    BrowserPermissionType.LOCATION -> settings.allowSiteLocation
+                                    BrowserPermissionType.NOTIFICATIONS,
+                                    BrowserPermissionType.FILES_SAFE_PICKER -> null
+                                }
+                                val onToggle: ((Boolean) -> Unit)? = when (permType) {
+                                    BrowserPermissionType.CAMERA -> { enabled ->
+                                        onUpdateSettings { it.copy(allowSiteCamera = enabled) }
+                                    }
+                                    BrowserPermissionType.MICROPHONE -> { enabled ->
+                                        onUpdateSettings { it.copy(allowSiteMic = enabled) }
+                                    }
+                                    BrowserPermissionType.LOCATION -> { enabled ->
+                                        onUpdateSettings { it.copy(allowSiteLocation = enabled) }
+                                    }
+                                    BrowserPermissionType.NOTIFICATIONS,
+                                    BrowserPermissionType.FILES_SAFE_PICKER -> null
+                                }
+                                PermissionEntryRow(
+                                    type = permType,
+                                    isSystemGranted = isGranted,
+                                    siteToggleEnabled = siteToggle,
+                                    hapticsEnabled = settings.hapticsEnabled,
+                                    onRequestClick = { onRequestPermission(permType) },
+                                    onToggleSiteAccess = onToggle,
+                                )
+                            }
+                            SettingsActionButton(
+                                icon = Icons.Rounded.OpenInNew,
+                                label = stringResource(R.string.permission_open_system_settings),
+                                isPrimary = false,
+                                testTag = "open_system_permissions_button",
+                                onClick = {
+                                    tick()
+                                    try {
+                                        context.startActivity(
+                                            BrowserPermissionsHelper.createAppSettingsIntent(context),
+                                        )
+                                    } catch (_: Exception) {
+                                    }
+                                },
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+
+                        SettingsFolder.UPDATES_ABOUT -> {
+                            UpdatesStatusCard(
+                                updateState = updateState,
+                                onCheckForUpdates = {
+                                    tick()
+                                    onCheckForUpdates()
+                                },
+                                onOpenUrl = { url ->
+                                    tick()
+                                    onOpenExternalUrl(url)
+                                },
+                            )
+                            SettingsActionButton(
+                                icon = Icons.Rounded.OpenInNew,
+                                label = stringResource(R.string.updates_open_github),
+                                isPrimary = false,
+                                testTag = "open_github_repo_button",
+                                onClick = {
+                                    tick()
+                                    onOpenExternalUrl(AppUpdateChecker.GITHUB_REPO_URL)
+                                },
+                            )
+                            SettingsActionButton(
+                                icon = Icons.Rounded.School,
+                                label = stringResource(R.string.tutorial_replay),
+                                isPrimary = false,
+                                testTag = "replay_tutorial_button",
+                                onClick = {
+                                    tick()
+                                    onReplayTutorial()
+                                },
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
                     }
                 }
             }
+        }
+    }
+}
 
-            // 4. Функции браузера и интерфейса
-            SettingToggleRow(
-                icon = Icons.Rounded.Code,
-                title = stringResource(R.string.settings_js),
-                description = stringResource(R.string.settings_js_desc),
-                checked = settings.javaScriptEnabled,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_js",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(javaScriptEnabled = enabled) }
-                },
+@Composable
+private fun SettingsFolderCard(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    testTag: String,
+    showBadgeDot: Boolean = false,
+    highlightDescription: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .ewPressScale(interactionSource, pressedScale = 1.03f)
+            .clip(EwShapes.Card)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
             )
-            SettingToggleRow(
-                icon = Icons.Rounded.History,
-                title = stringResource(R.string.settings_history),
-                description = stringResource(R.string.settings_history_desc),
-                checked = settings.saveHistory,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_history",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(saveHistory = enabled) }
-                },
-            )
-            SettingToggleRow(
-                icon = Icons.Rounded.ZoomIn,
-                title = stringResource(R.string.settings_zoom),
-                description = stringResource(R.string.settings_zoom_desc),
-                checked = settings.zoomEnabled,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_zoom",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(zoomEnabled = enabled) }
-                },
-            )
-            SettingToggleRow(
-                icon = Icons.Rounded.DesktopWindows,
-                title = stringResource(R.string.settings_desktop_default),
-                description = stringResource(R.string.settings_desktop_default_desc),
-                checked = settings.desktopByDefault,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_desktop_default",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(desktopByDefault = enabled) }
-                },
-            )
-            SettingToggleRow(
-                icon = Icons.Rounded.Vibration,
-                title = stringResource(R.string.settings_haptics),
-                description = stringResource(R.string.settings_haptics_desc),
-                checked = settings.hapticsEnabled,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_haptics",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(hapticsEnabled = enabled) }
-                },
-            )
-            SettingToggleRow(
-                icon = Icons.Rounded.AutoAwesome,
-                title = stringResource(R.string.settings_particles),
-                description = stringResource(R.string.settings_particles_desc),
-                checked = settings.particleAnimationsEnabled,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_particles",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(particleAnimationsEnabled = enabled) }
-                },
-            )
-            SettingToggleRow(
-                icon = Icons.Rounded.TouchApp,
-                title = stringResource(R.string.settings_hold_dock),
-                description = stringResource(R.string.settings_hold_dock_desc),
-                checked = settings.holdToHideDockEnabled,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_hold_dock",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(holdToHideDockEnabled = enabled) }
-                },
-            )
-            SettingToggleRow(
-                icon = Icons.Rounded.Layers,
-                title = stringResource(R.string.settings_immersive_cards),
-                description = stringResource(R.string.settings_immersive_cards_desc),
-                checked = settings.immersiveCardsEnabled,
-                hapticsEnabled = settings.hapticsEnabled,
-                testTag = "toggle_immersive_cards",
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(immersiveCardsEnabled = enabled) }
-                },
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            val replayInteraction = remember { MutableInteractionSource() }
-            Row(
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .ewPressScale(replayInteraction, pressedScale = 0.97f)
-                    .clip(EwShapes.Card)
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                    .clickable(
-                        interactionSource = replayInteraction,
-                        indication = null,
-                        onClick = {
-                            if (settings.hapticsEnabled) {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            }
-                            onReplayTutorial()
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (showBadgeDot) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                         },
-                    )
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                    .testTag("replay_tutorial_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.School,
+                    imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.tutorial_replay),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    tint = if (showBadgeDot) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.size(20.dp),
                 )
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            if (showBadgeDot) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
         }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (highlightDescription) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun UpdatesStatusCard(
+    updateState: AppUpdateChecker.UpdateState,
+    onCheckForUpdates: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val curVer = AppUpdateChecker.currentVersionName
+    val isChecking = updateState is AppUpdateChecker.UpdateState.Checking
+    val statusIcon = when (updateState) {
+        is AppUpdateChecker.UpdateState.UpdateAvailable -> Icons.Rounded.SystemUpdate
+        is AppUpdateChecker.UpdateState.UpToDate -> Icons.Rounded.CheckCircle
+        is AppUpdateChecker.UpdateState.Error -> Icons.Rounded.ErrorOutline
+        else -> Icons.Rounded.Refresh
+    }
+    val statusTitle = when (updateState) {
+        is AppUpdateChecker.UpdateState.Checking -> stringResource(R.string.updates_checking)
+        is AppUpdateChecker.UpdateState.UpdateAvailable -> stringResource(
+            R.string.updates_available_title,
+            updateState.latestVersion,
+        )
+        is AppUpdateChecker.UpdateState.UpToDate -> stringResource(
+            R.string.updates_up_to_date,
+            updateState.latestVersion,
+        )
+        is AppUpdateChecker.UpdateState.NoReleasesYet -> stringResource(
+            R.string.updates_no_releases,
+            updateState.currentVersion,
+        )
+        is AppUpdateChecker.UpdateState.Error -> stringResource(R.string.updates_error)
+        AppUpdateChecker.UpdateState.Idle -> stringResource(R.string.updates_current_version, curVer)
+    }
+    val statusSub = when (updateState) {
+        is AppUpdateChecker.UpdateState.UpdateAvailable -> stringResource(
+            R.string.updates_available_desc,
+            updateState.currentVersion,
+        )
+        is AppUpdateChecker.UpdateState.Error -> updateState.details.ifBlank {
+            stringResource(R.string.updates_repo_label)
+        }
+        else -> stringResource(R.string.updates_repo_label)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(EwShapes.Card)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (updateState is AppUpdateChecker.UpdateState.UpdateAvailable) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isChecking) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.2.dp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = statusIcon,
+                        contentDescription = null,
+                        tint = if (updateState is AppUpdateChecker.UpdateState.UpdateAvailable) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = statusTitle,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = statusSub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (updateState is AppUpdateChecker.UpdateState.UpdateAvailable &&
+            updateState.releaseNotes.isNotBlank()
+        ) {
+            Text(
+                text = updateState.releaseNotes.take(260),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(EwShapes.Chip)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
+                    .padding(10.dp),
+            )
+        }
+
+        if (updateState is AppUpdateChecker.UpdateState.UpdateAvailable) {
+            val openUrl = updateState.assetDownloadUrl ?: updateState.releaseUrl
+            SettingsActionButton(
+                icon = Icons.Rounded.SystemUpdate,
+                label = stringResource(R.string.updates_open_release),
+                isPrimary = true,
+                testTag = "open_update_release_button",
+                onClick = { onOpenUrl(openUrl) },
+            )
+        }
+
+        SettingsActionButton(
+            icon = Icons.Rounded.Refresh,
+            label = if (updateState is AppUpdateChecker.UpdateState.Idle) {
+                stringResource(R.string.updates_check_button)
+            } else {
+                stringResource(R.string.updates_check_again)
+            },
+            isPrimary = updateState !is AppUpdateChecker.UpdateState.UpdateAvailable,
+            enabled = !isChecking,
+            testTag = "check_updates_button",
+            onClick = onCheckForUpdates,
+        )
+    }
+}
+
+@Composable
+private fun SettingsActionButton(
+    icon: ImageVector,
+    label: String,
+    isPrimary: Boolean,
+    testTag: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val bg = if (isPrimary) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    }
+    val fg = if (isPrimary) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .ewPressScale(interaction, pressedScale = 1.03f)
+            .clip(EwShapes.Card)
+            .background(if (enabled) bg else bg.copy(alpha = 0.5f))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -541,7 +1198,7 @@ private fun ShortcutSelectorRow(
                 Row(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .ewPressScale(interaction, pressedScale = 0.92f)
+                        .ewPressScale(interaction, pressedScale = 1.07f)
                         .height(38.dp)
                         .clip(EwShapes.Pill)
                         .background(bg)
@@ -615,7 +1272,7 @@ private fun SettingToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
-            .ewPressScale(interactionSource, pressedScale = 0.98f)
+            .ewPressScale(interactionSource, pressedScale = 1.02f)
             .clip(EwShapes.Card)
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.055f))
             .clickable(

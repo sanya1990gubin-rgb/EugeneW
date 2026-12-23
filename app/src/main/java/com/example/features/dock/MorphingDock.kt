@@ -67,7 +67,6 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -134,6 +133,8 @@ fun MorphingDock(
     tabsButtonBounceScale: Float,
     urlPillAlpha: Float = 1f,
     searchPillAlpha: Float = 1f,
+    orbBackdropBitmap: androidx.compose.ui.graphics.ImageBitmap? = null,
+    hasUpdateAvailable: Boolean = false,
     onUrlPillBoundsChanged: (Rect) -> Unit = {},
     onSearchPillBoundsChanged: (Rect) -> Unit = {},
     onPlusButtonBoundsChanged: (Rect) -> Unit = {},
@@ -153,6 +154,7 @@ fun MorphingDock(
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onFavoriteButtonClick: (Offset) -> Unit,
+    onCopyCurrentUrl: () -> Unit = {},
     onNewTab: () -> Unit,
     onToggleTabs: () -> Unit,
     onTogglePinnedTabs: () -> Unit,
@@ -231,9 +233,6 @@ fun MorphingDock(
     var isUrlPillPressed by remember { mutableStateOf(false) }
     val urlHoldProgress = remember { Animatable(0f) }
 
-    var urlPillBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
-    var dockContainerOriginInRoot by remember { mutableStateOf(Offset.Zero) }
-
     var orbDragDeltaX by remember { mutableFloatStateOf(0f) }
     var orbDragDeltaY by remember { mutableFloatStateOf(0f) }
 
@@ -273,12 +272,7 @@ fun MorphingDock(
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
-            .padding(bottom = 14.dp)
-            .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    dockContainerOriginInRoot = coords.positionInRoot()
-                }
-            },
+            .padding(bottom = 14.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
         val maxWidthPx = with(density) { maxWidth.toPx() }
@@ -299,7 +293,7 @@ fun MorphingDock(
         val maxPanelWidth = (maxWidth - 20.dp).coerceAtMost(580.dp)
         val maxPanelHeight = (maxHeight - 24.dp).coerceAtLeast(240.dp)
 
-        val menuDesiredHeight = (if (activeTab.isHome) 416.dp else 494.dp)
+        val menuDesiredHeight = (if (activeTab.isHome) 406.dp else 512.dp)
             .coerceAtMost(maxPanelHeight)
         val searchDesiredHeight = maxPanelHeight.coerceAtMost(486.dp)
         val libraryDesiredHeight = maxPanelHeight.coerceAtMost(470.dp)
@@ -515,7 +509,7 @@ fun MorphingDock(
                 translationX = restAnimX.value + orbDragDeltaX + edgePullDeltaX * 0.65f
                 translationY = restAnimY.value + orbDragDeltaY + edgePullDeltaY * 0.65f + animatedSheetDragOffset.coerceAtLeast(0f)
                 val sheetShrink = 1f - sheetDragProgress * 0.045f
-                val orbLiftScale = if (isOrbDragging) 1.09f else 1f
+                val orbLiftScale = if (isOrbDragging) 1.12f else 1f
                 val edgeScaleX = 1f + sideEdgeStretchRatio * 0.22f - topEdgeStretchRatio * 0.06f
                 val edgeScaleY = 1f - sideEdgeStretchRatio * 0.06f + topEdgeStretchRatio * 0.22f
                 scaleX = sheetShrink * orbLiftScale * edgeScaleX
@@ -598,6 +592,15 @@ fun MorphingDock(
         val safeTopEnd = topEndCorner.coerceAtLeast(0.dp)
         val safeBottomStart = bottomStartCorner.coerceAtLeast(0.dp)
         val safeBottomEnd = bottomEndCorner.coerceAtLeast(0.dp)
+        val isOrbOrEdge = visualState == DockVisualState.ORB ||
+            visualState == DockVisualState.EDGE_LEFT ||
+            visualState == DockVisualState.EDGE_RIGHT ||
+            visualState == DockVisualState.EDGE_TOP
+        val dockSurfaceBlurOverride = if (isOrbOrEdge) {
+            state.settings.dockOrbBlurEnabled && !state.settings.lowEndDeviceMode
+        } else {
+            null
+        }
         NaturalBlurSurface(
             shape = RoundedCornerShape(
                 topStart = safeTopStart,
@@ -606,22 +609,32 @@ fun MorphingDock(
                 bottomEnd = safeBottomEnd,
             ),
             elevation = NaturalBlurElevation.Primary,
+            blurEnabledOverride = dockSurfaceBlurOverride,
+            snapshotBackdrop = if (isOrbOrEdge) orbBackdropBitmap else null,
             modifier = containerModifier,
         ) {
             AnimatedContent(
                 targetState = visualState,
                 transitionSpec = {
-                    val enter = fadeIn(animationSpec = tween(durationMillis = 190, delayMillis = 40)) +
-                        scaleIn(
-                            initialScale = 0.92f,
-                            animationSpec = EwMotion.SpatialSpringFloat,
-                        )
-                    val exit = fadeOut(animationSpec = tween(durationMillis = 110)) +
-                        scaleOut(
-                            targetScale = 0.94f,
-                            animationSpec = tween(durationMillis = 110),
-                        )
-                    enter.togetherWith(exit)
+                    val isBarSearchMorph =
+                        (initialState == DockVisualState.BAR && targetState == DockVisualState.SEARCH) ||
+                            (initialState == DockVisualState.SEARCH && targetState == DockVisualState.BAR)
+                    if (isBarSearchMorph) {
+                        fadeIn(animationSpec = tween(durationMillis = 180))
+                            .togetherWith(fadeOut(animationSpec = tween(durationMillis = 120)))
+                    } else {
+                        val enter = fadeIn(animationSpec = tween(durationMillis = 190, delayMillis = 40)) +
+                            scaleIn(
+                                initialScale = 0.92f,
+                                animationSpec = EwMotion.SpatialSpringFloat,
+                            )
+                        val exit = fadeOut(animationSpec = tween(durationMillis = 110)) +
+                            scaleOut(
+                                targetScale = 0.94f,
+                                animationSpec = tween(durationMillis = 110),
+                            )
+                        enter.togetherWith(exit)
+                    }
                 },
                 label = "dock_mode_content",
                 modifier = Modifier.fillMaxSize(),
@@ -722,10 +735,7 @@ fun MorphingDock(
                             urlHoldProgress = urlHoldProgress.value,
                             isUrlPillPressed = isUrlPillPressed,
                             hapticsEnabled = hapticsEnabled,
-                            onUrlPillBoundsChanged = { bounds ->
-                                urlPillBoundsInRoot = bounds
-                                onUrlPillBoundsChanged(bounds)
-                            },
+                            onUrlPillBoundsChanged = onUrlPillBoundsChanged,
                             onTabsButtonPositioned = onTabsButtonPositioned,
                             onTabsDragDelta = onTabsDragDelta,
                             onTabsDragEnd = onTabsDragEnd,
@@ -739,6 +749,7 @@ fun MorphingDock(
                     DockVisualState.SEARCH -> {
                         SearchPanelContent(
                             query = state.searchQuery,
+                            currentUrl = activeTab.url,
                             isHomeTab = activeTab.isHome,
                             isCurrentBookmarked = state.isCurrentUrlBookmarked,
                             isCurrentTranslated = activeTab.isTranslated,
@@ -756,6 +767,7 @@ fun MorphingDock(
                             onDeleteHistoryItem = onDeleteHistoryItem,
                             onClearHistory = onClearHistory,
                             onFavoriteButtonClick = onFavoriteButtonClick,
+                            onCopyCurrentUrl = onCopyCurrentUrl,
                             onNewTab = onNewTab,
                             onOpenTabs = onToggleTabs,
                             onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
@@ -800,6 +812,7 @@ fun MorphingDock(
                             themeMode = state.themeMode,
                             searchEngine = state.searchEngine,
                             hapticsEnabled = hapticsEnabled,
+                            animationsEnabled = settings.animationsEnabled,
                             dragHandleModifier = dismissDragModifier,
                             onBack = onBack,
                             onForward = onForward,
@@ -823,25 +836,23 @@ fun MorphingDock(
             }
         }
 
-        // Постоянный перехватчик жеста на пилюле адреса: не размонтируется при переходе BAR -> ORB,
-        // поэтому удержание 1 сек сразу переходит в плавное перетаскивание кружка без отрыва пальца!
-        if ((visualState == DockVisualState.BAR || isContinuousOrbDrag) &&
-            urlPillBoundsInRoot.width > 0f &&
-            urlPillBoundsInRoot.height > 0f
-        ) {
-            val localLeftPx = (urlPillBoundsInRoot.left - dockContainerOriginInRoot.x)
-            val localTopPx = (urlPillBoundsInRoot.top - dockContainerOriginInRoot.y)
-            val pillWidthDp = with(density) { urlPillBoundsInRoot.width.toDp() }
-            val pillHeightDp = with(density) { urlPillBoundsInRoot.height.toDp() }
-            val currentLocalLeft by rememberUpdatedState(localLeftPx)
-            val currentLocalTop by rememberUpdatedState(localTopPx)
+        // Постоянный перехватчик жеста прямо поверх пилюли адреса (фиксированная геометрия без
+        // погрешности boundsInRoot): не размонтируется при переходе BAR -> ORB, поэтому удержание
+        // мгновенно перетекает в перетаскивание кружка без отрыва пальца!
+        if (visualState == DockVisualState.BAR || isContinuousOrbDrag) {
+            val pillHitHeightDp = 52.dp
+            val boxLeftPx = (maxWidthPx - with(density) { maxPanelWidth.toPx() }) / 2f +
+                with(density) { 58.dp.toPx() }
+            val boxTopPx = maxHeightPx - with(density) { 4.dp.toPx() + pillHitHeightDp.toPx() }
+            val currentBoxLeftPx by rememberUpdatedState(boxLeftPx)
+            val currentBoxTopPx by rememberUpdatedState(boxTopPx)
 
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset { IntOffset(localLeftPx.roundToInt(), localTopPx.roundToInt()) }
-                    .width(pillWidthDp)
-                    .height(pillHeightDp)
+                    .align(Alignment.BottomCenter)
+                    .width(maxPanelWidth)
+                    .padding(start = 58.dp, end = 110.dp, bottom = 4.dp)
+                    .height(pillHitHeightDp)
                     .pointerInput(Unit) {
                         val velocityTracker = VelocityTracker()
                         awaitEachGesture {
@@ -850,17 +861,17 @@ fun MorphingDock(
                             var lastPos = downPos
                             var triggeredHold = false
                             var cancelledByMove = false
-                            val touchSlop = viewConfiguration.touchSlop
+                            val holdCancelSlop = viewConfiguration.touchSlop * 2.2f
                             isUrlPillPressed = true
                             velocityTracker.resetTracking()
                             velocityTracker.addPosition(down.uptimeMillis, down.position)
 
                             val holdJob = if (currentHoldEnabled && !isContinuousOrbDrag) {
                                 scope.launch {
-                                    delay(130L)
+                                    delay(100L)
                                     urlHoldProgress.animateTo(
                                         targetValue = 1f,
-                                        animationSpec = tween(durationMillis = 870, easing = LinearEasing),
+                                        animationSpec = tween(durationMillis = 720, easing = LinearEasing),
                                     )
                                     triggeredHold = true
                                     isUrlPillPressed = false
@@ -870,19 +881,21 @@ fun MorphingDock(
                                     val w = currentMaxWidthPx.coerceAtLeast(1f)
                                     val h = currentMaxHeightPx.coerceAtLeast(1f)
                                     val o = currentOrbPx
-                                    val spawnCx = (currentLocalLeft + lastPos.x).coerceIn(o / 2f, (w - o / 2f).coerceAtLeast(o / 2f))
-                                    val spawnCy = (currentLocalTop + lastPos.y).coerceIn(o / 2f, (h - o / 2f).coerceAtLeast(o / 2f))
+                                    val spawnCx = (currentBoxLeftPx + lastPos.x)
+                                        .coerceIn(o / 2f, (w - o / 2f).coerceAtLeast(o / 2f))
+                                    val spawnCy = (currentBoxTopPx + lastPos.y)
+                                        .coerceIn(o / 2f, (h - o / 2f).coerceAtLeast(o / 2f))
                                     val spawnRestX = spawnCx - w / 2f
                                     val spawnRestY = spawnCy - (h - o / 2f)
 
+                                    isContinuousOrbDrag = true
+                                    isOrbDragging = true
+                                    orbDragDeltaX = 0f
+                                    orbDragDeltaY = 0f
                                     restAnimX.snapTo(spawnRestX)
                                     restAnimY.snapTo(spawnRestY)
                                     orbXFraction = (spawnCx / w).coerceIn(0.08f, 0.92f)
                                     orbYFraction = (spawnCy / h).coerceIn(0.10f, 0.90f)
-                                    orbDragDeltaX = 0f
-                                    orbDragDeltaY = 0f
-                                    isContinuousOrbDrag = true
-                                    isOrbDragging = true
                                     currentOnDockPinStateChange(DockPinState.ORB)
                                 }
                             } else {
@@ -903,7 +916,7 @@ fun MorphingDock(
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
                                         orbDragDeltaX += delta.x
                                         orbDragDeltaY += delta.y
-                                    } else if ((change.position - downPos).getDistance() > touchSlop) {
+                                    } else if ((change.position - downPos).getDistance() > holdCancelSlop) {
                                         cancelledByMove = true
                                         break
                                     }
@@ -1117,11 +1130,12 @@ fun MorphingDock(
             pinnedPullProgress = pinnedPullProgress,
             settingsPullProgress = settingsPullProgress,
             bounceScale = if (settings.homeLeftButton == HomeShortcut.RECENT_TABS) tabsButtonBounceScale else 1f,
+            showUpdateDot = hasUpdateAvailable && settings.homeLeftButton == HomeShortcut.SETTINGS,
             hapticsEnabled = hapticsEnabled,
             alignment = Alignment.BottomStart,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 22.dp),
+                .padding(start = 18.dp),
             testTag = "home_left_shortcut_button",
             onPositioned = { bounds ->
                 val center = bounds.center
@@ -1177,11 +1191,12 @@ fun MorphingDock(
             pinnedPullProgress = pinnedPullProgress,
             settingsPullProgress = settingsPullProgress,
             bounceScale = if (settings.homeRightButton == HomeShortcut.RECENT_TABS) tabsButtonBounceScale else 1f,
+            showUpdateDot = hasUpdateAvailable && settings.homeRightButton == HomeShortcut.SETTINGS,
             hapticsEnabled = hapticsEnabled,
             alignment = Alignment.BottomEnd,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 22.dp),
+                .padding(end = 18.dp),
             testTag = "home_right_shortcut_button",
             onPositioned = { bounds ->
                 val center = bounds.center
@@ -1247,6 +1262,7 @@ private fun HomeSideShortcutButton(
     onDragEnd: (Float) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showUpdateDot: Boolean = false,
 ) {
     val view = LocalView.current
     val interaction = remember { MutableInteractionSource() }
@@ -1344,9 +1360,11 @@ private fun HomeSideShortcutButton(
             contentAlignment = alignment,
         ) {
             NaturalBlurSurface(
-                shape = CircleShape,
+                shape = RoundedCornerShape(29.dp),
                 elevation = NaturalBlurElevation.Primary,
-                modifier = Modifier.size(58.dp),
+                modifier = Modifier
+                    .width(88.dp)
+                    .height(58.dp),
             ) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -1356,7 +1374,7 @@ private fun HomeSideShortcutButton(
                         imageVector = iconVector,
                         contentDescription = cdText,
                         tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(26.dp),
                     )
                 }
             }
@@ -1379,6 +1397,15 @@ private fun HomeSideShortcutButton(
                         color = MaterialTheme.colorScheme.onPrimary,
                     )
                 }
+            } else if (showUpdateDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 4.dp)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
             }
         }
     }

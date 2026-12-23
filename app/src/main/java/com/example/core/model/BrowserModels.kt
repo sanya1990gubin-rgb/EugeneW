@@ -91,6 +91,14 @@ data class BrowserSettings(
     val blockPopups: Boolean = true,
     val privacyScreenShield: Boolean = false,
     val lowEndDeviceMode: Boolean = false,
+    val dockOrbBlurEnabled: Boolean = true,
+    val backgroundDotsEnabled: Boolean = true,
+    val animationsEnabled: Boolean = true,
+    val gyroLogoPerspectiveEnabled: Boolean = true,
+    val faceDepthParallaxEnabled: Boolean = false,
+    val allowSiteCamera: Boolean = false,
+    val allowSiteMic: Boolean = false,
+    val allowSiteLocation: Boolean = false,
     val homeLeftButton: HomeShortcut = HomeShortcut.SETTINGS,
     val homeRightButton: HomeShortcut = HomeShortcut.RECENT_TABS,
     val translateLanguage: TranslateLanguage = TranslateLanguage.RU,
@@ -246,6 +254,7 @@ data class BrowserUiState(
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val settings: BrowserSettings = BrowserSettings(),
     val tutorialStep: TutorialStep? = null,
+    val permissionsPromptPending: Boolean = false,
     val defaultBrowserPromptPending: Boolean = false,
 ) {
     val activeTab: BrowserTab

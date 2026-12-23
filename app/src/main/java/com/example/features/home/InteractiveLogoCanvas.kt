@@ -14,8 +14,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import kotlin.math.abs
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -33,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,6 +45,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -55,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.blur.NaturalBlurDefaults
 import com.example.core.motion.EwMotion
+import com.example.core.sensors.LocalDepthParallax
+import com.example.core.sensors.rememberDeviceTiltState
 import kotlinx.coroutines.launch
 
 /**
@@ -65,17 +74,24 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun InteractiveLogoCanvas(
+    showBackgroundDots: Boolean = true,
+    animationsEnabled: Boolean = true,
+    gyroPerspectiveEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val isDark = NaturalBlurDefaults.isSurfaceDark()
+    val tiltState = rememberDeviceTiltState(enabled = gyroPerspectiveEnabled && animationsEnabled)
+    val depthParallax = LocalDepthParallax.current
 
-    val entranceProgress = remember { Animatable(0f) }
+    val entranceProgress = remember { Animatable(if (animationsEnabled) 0f else 1f) }
     val squashX = remember { Animatable(1f) }
     val squashY = remember { Animatable(1f) }
     val hopY = remember { Animatable(0f) }
     val spinAngle = remember { Animatable(0f) }
+    var spinTurns by remember { mutableIntStateOf(0) }
 
     // Синхронное смещение во время драга (0-кадровая задержка) + плавный пружинный возврат
     var dragX by remember { mutableFloatStateOf(0f) }
@@ -86,54 +102,95 @@ fun InteractiveLogoCanvas(
     var isDragging by remember { mutableStateOf(false) }
     var dragTilt by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(Unit) {
-        entranceProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = EwMotion.SpatialSpringFloat,
-        )
+    val logoCollider = remember { LogoColliderState() }
+    var bgOriginX by remember { mutableFloatStateOf(0f) }
+    var bgOriginY by remember { mutableFloatStateOf(0f) }
+    var logoBaseCenterX by remember { mutableFloatStateOf(0f) }
+    var logoBaseCenterY by remember { mutableFloatStateOf(0f) }
+    var logoBaseHalfW by remember { mutableFloatStateOf(0f) }
+    var logoBaseHalfH by remember { mutableFloatStateOf(0f) }
+
+    // Плавные, бархатистые пружины логотипа (отклик мгновенный, но движение мягкое и текучее)
+    val logoEntranceSpring = remember {
+        spring<Float>(dampingRatio = 0.78f, stiffness = 135f)
+    }
+    val logoSquashPressSpring = remember {
+        spring<Float>(dampingRatio = 0.68f, stiffness = 230f)
+    }
+    val logoSquashReleaseSpring = remember {
+        spring<Float>(dampingRatio = 0.56f, stiffness = 155f)
+    }
+    val logoReturnSpring = remember {
+        spring<Float>(dampingRatio = 0.72f, stiffness = 112f)
+    }
+    val logoSpinSpring = remember {
+        spring<Float>(dampingRatio = 0.76f, stiffness = 78f)
+    }
+    val logoHopSpring = remember {
+        spring<Float>(dampingRatio = 0.66f, stiffness = 130f)
+    }
+    val logoScaleSpring = remember {
+        spring<Float>(dampingRatio = 0.74f, stiffness = 175f)
+    }
+    val logoTiltSpring = remember {
+        spring<Float>(dampingRatio = 0.76f, stiffness = 132f)
+    }
+    val logoSoftSpring = remember {
+        spring<Float>(dampingRatio = 0.84f, stiffness = 140f)
+    }
+
+    LaunchedEffect(animationsEnabled) {
+        if (!animationsEnabled) {
+            entranceProgress.snapTo(1f)
+            squashX.snapTo(1f)
+            squashY.snapTo(1f)
+            hopY.snapTo(0f)
+        } else {
+            entranceProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = logoEntranceSpring,
+            )
+        }
     }
 
     val idleTransition = rememberInfiniteTransition(label = "ew_logo_idle")
     val idleFloatPx by idleTransition.animateFloat(
-        initialValue = -5f,
-        targetValue = 5f,
+        initialValue = -7f,
+        targetValue = 7f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 5200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "ew_logo_idle_float",
     )
 
     val idleActiveWeight by animateFloatAsState(
-        targetValue = if (isDragging) 0f else 1f,
-        animationSpec = EwMotion.GentleSpringFloat,
+        targetValue = if (isDragging || !animationsEnabled) 0f else 1f,
+        animationSpec = logoSoftSpring,
         label = "ew_logo_idle_weight",
     )
 
     val dragScale by animateFloatAsState(
-        targetValue = if (isDragging) 1.08f else 1f,
-        animationSpec = EwMotion.TactilePressSpring,
+        targetValue = if (isDragging) 1.07f else 1f,
+        animationSpec = logoScaleSpring,
         label = "ew_logo_drag_scale",
     )
 
     val animatedTilt by animateFloatAsState(
         targetValue = if (isDragging) dragTilt else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        animationSpec = logoTiltSpring,
         label = "ew_logo_drag_tilt",
     )
 
     val wordmarkAlpha by animateFloatAsState(
         targetValue = if (isDragging) 0.14f else 0.48f,
-        animationSpec = EwMotion.GentleSpringFloat,
+        animationSpec = logoSoftSpring,
         label = "ew_wordmark_alpha",
     )
 
     val wordmarkShiftY by animateFloatAsState(
         targetValue = if (isDragging) 10f else 0f,
-        animationSpec = EwMotion.SpatialSpringFloat,
+        animationSpec = logoSoftSpring,
         label = "ew_wordmark_shift",
     )
 
@@ -152,20 +209,14 @@ fun InteractiveLogoCanvas(
                 returnX.snapTo(startX)
                 returnX.animateTo(
                     targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = 0.58f,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
+                    animationSpec = logoReturnSpring,
                 )
             }
             launch {
                 returnY.snapTo(startY)
                 returnY.animateTo(
                     targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = 0.58f,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
+                    animationSpec = logoReturnSpring,
                 )
             }
         }
@@ -175,79 +226,184 @@ fun InteractiveLogoCanvas(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .onGloballyPositioned { coords ->
+                val p = coords.positionInRoot()
+                bgOriginX = p.x
+                bgOriginY = p.y
+            },
         contentAlignment = Alignment.Center,
     ) {
+        if (showBackgroundDots && animationsEnabled) {
+            val dotsParallaxMaxPx = with(density) { 18.dp.toPx() }
+            ConstellationNetworkBackground(
+                logoCollider = logoCollider,
+                onLogoImpact = {
+                    if (animationsEnabled && !isDragging && !squashX.isRunning) {
+                        scope.launch {
+                            launch {
+                                squashX.animateTo(1.028f, logoSquashPressSpring)
+                                squashX.animateTo(1f, logoSquashReleaseSpring)
+                            }
+                            launch {
+                                squashY.animateTo(0.972f, logoSquashPressSpring)
+                                squashY.animateTo(1f, logoSquashReleaseSpring)
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val depthZoom = (depthParallax.depth - 0.5f) * 0.04f
+                        val hasDepth = depthParallax.offsetX != 0f || depthParallax.offsetY != 0f || depthParallax.isFaceDetected
+                        val baseZoom = if (hasDepth) 1.07f + depthZoom else 1f
+                        translationX = -depthParallax.offsetX * dotsParallaxMaxPx
+                        translationY = -depthParallax.offsetY * dotsParallaxMaxPx
+                        scaleX = baseZoom
+                        scaleY = baseZoom
+                    },
+            )
+        }
+
         val logoWidth = (maxWidth * 0.48f).coerceIn(148.dp, 224.dp)
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(bottom = 52.dp),
+            modifier = Modifier
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(bottom = 52.dp),
         ) {
             // Неподвижный приёмник жестов — координаты pointerInput никогда не «убегают» под пальцем
             Box(
                 modifier = Modifier
                     .width(logoWidth)
                     .aspectRatio(964f / 560f)
+                    .onGloballyPositioned { coords ->
+                        val b = coords.boundsInRoot()
+                        logoBaseCenterX = b.center.x - bgOriginX
+                        logoBaseCenterY = b.center.y - bgOriginY
+                        logoBaseHalfW = b.width * 0.44f
+                        logoBaseHalfH = b.height * 0.42f
+                    }
                     .semantics {
                         contentDescription = logoCd
                         role = Role.Image
                     }
                     .testTag("interactive_ew_logo")
                     .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = {
-                                val haptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                    HapticFeedbackConstants.CONFIRM
-                                } else {
-                                    HapticFeedbackConstants.VIRTUAL_KEY
-                                }
-                                view.performHapticFeedback(haptic)
+                        var lastTapUpMillis = 0L
+                        val doubleTapWindowMs = 280L
+                        val longPressMs = 420L
+                        val touchSlop = viewConfiguration.touchSlop
+
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val downPos = down.position
+                            val downId = down.id
+
+                            // Мгновенное прожатие логотипа на 0-м кадре касания (без ожидания doubleTapTimeout)
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            if (animationsEnabled) {
                                 scope.launch {
                                     launch {
-                                        squashX.snapTo(1.08f)
-                                        squashX.animateTo(1f, EwMotion.BounceSpringFloat)
+                                        squashX.animateTo(1.08f, logoSquashPressSpring)
                                     }
                                     launch {
-                                        squashY.snapTo(0.86f)
-                                        squashY.animateTo(1f, EwMotion.BounceSpringFloat)
+                                        squashY.animateTo(0.86f, logoSquashPressSpring)
                                     }
                                 }
-                            },
-                            onDoubleTap = {
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                scope.launch {
-                                    launch {
-                                        val next = spinAngle.value + 360f
-                                        spinAngle.animateTo(
-                                            targetValue = next,
-                                            animationSpec = spring(
-                                                dampingRatio = 0.62f,
-                                                stiffness = Spring.StiffnessVeryLow,
-                                            ),
-                                        )
+                            }
+
+                            var released = false
+                            var moved = false
+                            var releaseTimeMillis = down.uptimeMillis
+
+                            val timeoutResult = withTimeoutOrNull(longPressMs) {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == downId } ?: break
+                                    if (!change.pressed) {
+                                        released = true
+                                        releaseTimeMillis = change.uptimeMillis
+                                        break
                                     }
-                                    launch {
-                                        hopY.snapTo(-34f)
-                                        hopY.animateTo(0f, EwMotion.BounceSpringFloat)
-                                    }
-                                }
-                            },
-                            onLongPress = {
-                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                scope.launch {
-                                    launch {
-                                        squashX.snapTo(1.18f)
-                                        squashX.animateTo(1f, EwMotion.BounceSpringFloat)
-                                    }
-                                    launch {
-                                        squashY.snapTo(1.18f)
-                                        squashY.animateTo(1f, EwMotion.BounceSpringFloat)
+                                    val dx = change.position.x - downPos.x
+                                    val dy = change.position.y - downPos.y
+                                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                                        moved = true
+                                        break
                                     }
                                 }
-                            },
-                        )
+                            }
+
+                            when {
+                                moved -> {
+                                    scope.launch {
+                                        launch { squashX.animateTo(1f, logoSquashReleaseSpring) }
+                                        launch { squashY.animateTo(1f, logoSquashReleaseSpring) }
+                                    }
+                                }
+                                timeoutResult == null -> {
+                                    // Удержание
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    lastTapUpMillis = 0L
+                                    scope.launch {
+                                        launch {
+                                            squashX.animateTo(1.16f, logoSquashPressSpring)
+                                            squashX.animateTo(1f, logoSquashReleaseSpring)
+                                        }
+                                        launch {
+                                            squashY.animateTo(1.16f, logoSquashPressSpring)
+                                            squashY.animateTo(1f, logoSquashReleaseSpring)
+                                        }
+                                    }
+                                    // Дожидаемся отпускания пальца
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == downId } ?: break
+                                        if (!change.pressed) break
+                                    }
+                                }
+                                released -> {
+                                    val isDoubleTap = (releaseTimeMillis - lastTapUpMillis) in 1..doubleTapWindowMs
+                                    if (isDoubleTap) {
+                                        lastTapUpMillis = 0L
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        if (animationsEnabled) {
+                                            spinTurns += 1
+                                            val targetAngle = spinTurns * 360f
+                                            scope.launch {
+                                                launch { squashX.animateTo(1f, logoSquashReleaseSpring) }
+                                                launch { squashY.animateTo(1f, logoSquashReleaseSpring) }
+                                                launch {
+                                                    spinAngle.animateTo(
+                                                        targetValue = targetAngle,
+                                                        animationSpec = logoSpinSpring,
+                                                    )
+                                                }
+                                                launch {
+                                                    hopY.animateTo(-36f, logoHopSpring)
+                                                    hopY.animateTo(0f, logoHopSpring)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        lastTapUpMillis = releaseTimeMillis
+                                        val haptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                            HapticFeedbackConstants.CONFIRM
+                                        } else {
+                                            HapticFeedbackConstants.VIRTUAL_KEY
+                                        }
+                                        view.performHapticFeedback(haptic)
+                                        scope.launch {
+                                            launch { squashX.animateTo(1f, logoSquashReleaseSpring) }
+                                            launch { squashY.animateTo(1f, logoSquashReleaseSpring) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     .pointerInput(Unit) {
                         detectDragGestures(
@@ -282,7 +438,7 @@ fun InteractiveLogoCanvas(
                                 // Синхронное обновление без coroutine-задержки: логотип идёт 1:1 за пальцем
                                 dragX += dragAmount.x
                                 dragY += dragAmount.y
-                                dragTilt = (dragAmount.x * 0.35f).coerceIn(-10f, 10f)
+                                dragTilt = (dragAmount.x * 0.28f).coerceIn(-9f, 9f)
                             },
                         )
                     },
@@ -297,13 +453,50 @@ fun InteractiveLogoCanvas(
                         .graphicsLayer {
                             val currentX = if (isDragging) dragX else returnX.value
                             val currentY = if (isDragging) dragY else returnY.value
-                            translationX = currentX
-                            translationY = currentY + hopY.value + idleFloatPx * idleActiveWeight
-                            val entranceScale = 0.88f + 0.12f * entranceProgress.value
-                            alpha = entranceProgress.value.coerceIn(0f, 1f)
-                            scaleX = entranceScale * dragScale * squashX.value
-                            scaleY = entranceScale * dragScale * squashY.value
-                            rotationZ = animatedTilt + spinAngle.value
+                            val effectiveFloat = if (animationsEnabled) idleFloatPx * idleActiveWeight else 0f
+                            val effectiveY = currentY + (if (animationsEnabled) hopY.value else 0f) + effectiveFloat
+                            val entranceScale = if (animationsEnabled) 0.88f + 0.12f * entranceProgress.value else 1f
+                            val depthScaleBoost = if (animationsEnabled && depthParallax.isFaceDetected) {
+                                1f + (depthParallax.depth - 0.5f) * 0.08f
+                            } else {
+                                1f
+                            }
+                            val effScaleX = entranceScale * (if (animationsEnabled) dragScale * squashX.value else 1f) * depthScaleBoost
+                            val effScaleY = entranceScale * (if (animationsEnabled) dragScale * squashY.value else 1f) * depthScaleBoost
+                            val effRot = if (animationsEnabled) animatedTilt + spinAngle.value else 0f
+
+                            // 3D-перспектива: гироскоп + отслеживание положения лица разворачивают лого «лицом» к пользователю
+                            val logoParallaxX = if (animationsEnabled) depthParallax.offsetX * 10.dp.toPx() else 0f
+                            val logoParallaxY = if (animationsEnabled) depthParallax.offsetY * 10.dp.toPx() else 0f
+                            val gyroXShift = if (animationsEnabled && gyroPerspectiveEnabled) -tiltState.rollDeg * 0.55f else 0f
+                            val gyroYShift = if (animationsEnabled && gyroPerspectiveEnabled) tiltState.pitchDeg * 0.55f else 0f
+                            val rotY = if (animationsEnabled) {
+                                (if (gyroPerspectiveEnabled) -tiltState.rollDeg * 0.85f else 0f) + depthParallax.offsetX * 14f
+                            } else {
+                                0f
+                            }
+                            val rotX = if (animationsEnabled) {
+                                (if (gyroPerspectiveEnabled) tiltState.pitchDeg * 0.85f else 0f) - depthParallax.offsetY * 12f
+                            } else {
+                                0f
+                            }
+
+                            cameraDistance = 14f * density.density
+                            rotationX = rotX
+                            rotationY = rotY
+                            translationX = currentX + logoParallaxX + gyroXShift
+                            translationY = effectiveY + logoParallaxY + gyroYShift
+                            alpha = if (animationsEnabled) entranceProgress.value.coerceIn(0f, 1f) else 1f
+                            scaleX = effScaleX
+                            scaleY = effScaleY
+                            rotationZ = effRot
+
+                            // Синхронизируем физический коллайдер логотипа с точным положением на текущем кадре
+                            logoCollider.centerX = logoBaseCenterX + currentX + logoParallaxX + gyroXShift
+                            logoCollider.centerY = logoBaseCenterY + effectiveY + logoParallaxY + gyroYShift
+                            logoCollider.halfWidth = logoBaseHalfW * effScaleX
+                            logoCollider.halfHeight = logoBaseHalfH * effScaleY
+                            logoCollider.rotationDeg = effRot
                         },
                 )
             }
@@ -314,10 +507,14 @@ fun InteractiveLogoCanvas(
                 text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.6.sp),
                 color = MaterialTheme.colorScheme.onBackground.copy(
-                    alpha = wordmarkAlpha * entranceProgress.value,
+                    alpha = wordmarkAlpha * (if (animationsEnabled) entranceProgress.value else 1f),
                 ),
                 modifier = Modifier.graphicsLayer {
-                    translationY = wordmarkShiftY + (1f - entranceProgress.value) * 14f
+                    val wordParallaxX = if (animationsEnabled) depthParallax.offsetX * 4.dp.toPx() else 0f
+                    val wordParallaxY = if (animationsEnabled) depthParallax.offsetY * 4.dp.toPx() else 0f
+                    translationX = wordParallaxX
+                    translationY = wordmarkShiftY + wordParallaxY +
+                        (if (animationsEnabled) (1f - entranceProgress.value) * 14f else 0f)
                 },
             )
         }
