@@ -97,13 +97,19 @@ fun PullMorphSheet(
     ) {
         val totalWidth = maxWidth
         val totalHeight = maxHeight
+        val isLandscape = totalWidth > totalHeight
 
-        val dockSpaceBelow = 86.dp
-        val maxAllowedHeight = (totalHeight - dockSpaceBelow - 28.dp).coerceAtLeast(240.dp)
-        val endWidth = (totalWidth - 20.dp).coerceAtMost(580.dp)
+        val dockSpaceBelow = if (isLandscape) 12.dp else 86.dp
+        val maxAllowedHeight = (totalHeight - dockSpaceBelow - if (isLandscape) 16.dp else 28.dp)
+            .coerceAtLeast(if (isLandscape) 200.dp else 240.dp)
+        val endWidth = if (isLandscape) {
+            (totalWidth - 96.dp).coerceIn(320.dp, 620.dp)
+        } else {
+            (totalWidth - 20.dp).coerceAtMost(580.dp)
+        }
         val endHeight = desiredHeight.coerceAtMost(maxAllowedHeight)
 
-        val startWidth = 88.dp
+        val startWidth = if (isLandscape) 58.dp else 88.dp
         val startHeight = 58.dp
 
         val stretchY = 34.dp * dampedOverscroll
@@ -112,12 +118,13 @@ fun PullMorphSheet(
         val curWidth = (lerp(startWidth, endWidth, widthT) - pinchX).coerceAtLeast(1.dp)
         val curHeight = (lerp(startHeight, endHeight, heightT) + stretchY).coerceAtLeast(1.dp)
 
-        val fallbackStartX = when (fallbackStartAlignment) {
-            Alignment.Start -> 62.dp
-            Alignment.End -> totalWidth - 62.dp
+        val fallbackStartX = when {
+            isLandscape -> 39.dp
+            fallbackStartAlignment == Alignment.Start -> 62.dp
+            fallbackStartAlignment == Alignment.End -> totalWidth - 62.dp
             else -> totalWidth / 2
         }
-        val fallbackStartY = totalHeight - 43.dp
+        val fallbackStartY = if (isLandscape) totalHeight / 2 else totalHeight - 43.dp
 
         val localStartX = with(density) {
             if (originButtonCenterInRoot != Offset.Zero) {
@@ -134,8 +141,16 @@ fun PullMorphSheet(
             }
         }
 
-        val endCenterX = totalWidth / 2
-        val endBottomY = totalHeight - dockSpaceBelow - (10.dp * dampedOverscroll)
+        val endCenterX = if (isLandscape) {
+            ((totalWidth + 68.dp) / 2).coerceAtMost(totalWidth - endWidth / 2 - 12.dp)
+        } else {
+            totalWidth / 2
+        }
+        val endBottomY = if (isLandscape) {
+            (totalHeight + endHeight) / 2 - (6.dp * dampedOverscroll)
+        } else {
+            totalHeight - dockSpaceBelow - (10.dp * dampedOverscroll)
+        }
 
         val curCenterX = lerp(localStartX, endCenterX, centerXT)
         val curBottomY = lerp(localStartBottomY, endBottomY, heightT)

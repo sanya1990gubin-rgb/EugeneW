@@ -147,9 +147,7 @@ object AppUpdateChecker {
     private fun sanitizeGitHubUrl(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
-        return if (trimmed.startsWith("https://github.com/") ||
-            trimmed.startsWith("https://objects.githubusercontent.com/")
-        ) {
+        return if (com.example.core.security.BrowserSecurity.isAllowedGitHubHost(trimmed)) {
             trimmed
         } else {
             null
@@ -182,26 +180,50 @@ object AppUpdateChecker {
 
     private data class HttpResult(val code: Int, val body: String)
 
-    private fun httpGet(urlString: String): HttpResult {
-        val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = TIMEOUT_MS
-            readTimeout = TIMEOUT_MS
-            instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "EugeneW-Browser-Android/${currentVersionName}")
-        }
-        return try {
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val body = if (stream != null) {
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
-            } else {
-                ""
+    private const val MAX_REDIRECT_HOPS = 5
+
+    private fun httpGet(initialUrl: String): HttpResult {
+        var currentUrl = initialUrl
+        repeat(MAX_REDIRECT_HOPS + 1) {
+            if (!com.example.core.security.BrowserSecurity.isAllowedGitHubHost(currentUrl)) {
+                return HttpResult(code = HttpURLConnection.HTTP_FORBIDDEN, body = "")
             }
-            HttpResult(code = code, body = body)
-        } finally {
-            connection.disconnect()
+            val connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = TIMEOUT_MS
+                readTimeout = TIMEOUT_MS
+                instanceFollowRedirects = false
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "EugeneW-Browser-Android/${currentVersionName}")
+            }
+            try {
+                val code = connection.responseCode
+                if (code in listOf(
+                        HttpURLConnection.HTTP_MOVED_PERM,
+                        HttpURLConnection.HTTP_MOVED_TEMP,
+                        HttpURLConnection.HTTP_SEE_OTHER,
+                        307,
+                        308,
+                    )
+                ) {
+                    val location = connection.getHeaderField("Location")?.trim().orEmpty()
+                    if (location.isEmpty() || !com.example.core.security.BrowserSecurity.isAllowedGitHubHost(location)) {
+                        return HttpResult(code = HttpURLConnection.HTTP_FORBIDDEN, body = "")
+                    }
+                    currentUrl = location
+                    return@repeat
+                }
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val body = if (stream != null) {
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+                } else {
+                    ""
+                }
+                return HttpResult(code = code, body = body)
+            } finally {
+                connection.disconnect()
+            }
         }
+        return HttpResult(code = HttpURLConnection.HTTP_FORBIDDEN, body = "")
     }
 }

@@ -288,6 +288,7 @@ fun LibraryPanelContent(
                                         icon = Icons.Rounded.Language,
                                         title = item.title,
                                         subtitle = item.displayDomain,
+                                        deviceName = item.deviceName,
                                         onClick = {
                                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                             onOpenUrl(item.url)
@@ -320,6 +321,7 @@ fun SwipeToDeleteHistoryRow(
     onClick: () -> Unit,
     onSwipeDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    deviceName: String = "",
 ) {
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -379,6 +381,7 @@ fun SwipeToDeleteHistoryRow(
             icon = icon,
             title = title,
             subtitle = subtitle,
+            deviceName = deviceName,
             onClick = onClick,
             onDelete = onSwipeDelete,
         )
@@ -431,6 +434,7 @@ private fun LibraryItemRow(
     onClick: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    deviceName: String = "",
 ) {
     val rowInteraction = remember { MutableInteractionSource() }
     val deleteInteraction = remember { MutableInteractionSource() }
@@ -472,13 +476,22 @@ private fun LibraryItemRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (deviceName.isNotBlank()) {
+                    com.example.core.sync.DeviceNameBadge(deviceName = deviceName)
+                }
+            }
         }
         IconButton(
             onClick = onDelete,

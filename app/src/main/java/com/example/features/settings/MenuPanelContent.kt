@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -118,10 +119,15 @@ fun MenuPanelContent(
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenGroups: () -> Unit = {},
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectSearchEngine: (SearchEngine) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    settings: com.example.core.model.BrowserSettings = com.example.core.model.BrowserSettings(),
+    sitePolicies: Map<String, com.example.core.model.SiteSecurityPolicy> = emptyMap(),
+    onUpdateSitePolicy: (String, (com.example.core.model.SiteSecurityPolicy) -> com.example.core.model.SiteSecurityPolicy) -> Unit = { _, _ -> },
+    onResetSitePolicy: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -320,6 +326,21 @@ fun MenuPanelContent(
             }
         }
 
+        MenuWaveRevealRow(bottomOrder = toolsWave, animationsEnabled = animationsEnabled) {
+            DockMenuCompactActionPill(
+                icon = Icons.Rounded.Group,
+                label = stringResource(R.string.groups_title),
+                onClick = {
+                    tick()
+                    onOpenGroups()
+                    onDismiss()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("menu_groups_tile"),
+            )
+        }
+
         // Действия текущей страницы (только на сайтах, по 2 удобные кнопки в ряд)
         if (!tab.isHome) {
             MenuWaveRevealRow(bottomOrder = pageModeWave, animationsEnabled = animationsEnabled) {
@@ -386,6 +407,108 @@ fun MenuPanelContent(
                         },
                         modifier = Modifier.weight(1f),
                     )
+                }
+            }
+
+            // Компактные правила защиты для текущего сайта (HTTPS, JS, Трекеры, сброс прав)
+            val siteDomain = remember(tab.url) {
+                com.example.core.security.BrowserSecurity.extractRegistrableDomain(tab.url).orEmpty()
+            }
+            if (siteDomain.isNotBlank()) {
+                val sitePolicy = sitePolicies[siteDomain] ?: com.example.core.model.SiteSecurityPolicy()
+                val siteHttps = sitePolicy.httpsOnlyOverride ?: settings.httpsOnlyMode
+                val siteJs = sitePolicy.javaScriptEnabledOverride ?: settings.javaScriptEnabled
+                val siteAds = sitePolicy.blockAdsOverride ?: settings.blockAds
+                val siteTrackers = sitePolicy.blockTrackersOverride ?: settings.blockTrackers
+                val site3pCookies = if (sitePolicy.permissionsRevoked) false else (sitePolicy.thirdPartyCookiesOverride ?: settings.thirdPartyCookies)
+
+                MenuWaveRevealRow(bottomOrder = pageShareWave, animationsEnabled = animationsEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = if (sitePolicy.permissionsRevoked) {
+                                "$siteDomain · права отозваны"
+                            } else {
+                                "Щит: $siteDomain"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (sitePolicy.permissionsRevoked) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            DockSelectorPill(
+                                label = "Реклама",
+                                selected = siteAds,
+                                onClick = {
+                                    tick()
+                                    onUpdateSitePolicy(siteDomain) { it.copy(blockAdsOverride = !siteAds) }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("site_shield_ads"),
+                            )
+                            DockSelectorPill(
+                                label = "Трекеры",
+                                selected = siteTrackers,
+                                onClick = {
+                                    tick()
+                                    onUpdateSitePolicy(siteDomain) { it.copy(blockTrackersOverride = !siteTrackers) }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("site_shield_trackers"),
+                            )
+                            DockSelectorPill(
+                                label = "HTTPS",
+                                selected = siteHttps,
+                                onClick = {
+                                    tick()
+                                    onUpdateSitePolicy(siteDomain) { it.copy(httpsOnlyOverride = !siteHttps) }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("site_shield_https"),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            DockSelectorPill(
+                                label = if (siteJs) "JS: Вкл" else "JS: Выкл",
+                                selected = siteJs,
+                                onClick = {
+                                    tick()
+                                    onUpdateSitePolicy(siteDomain) { it.copy(javaScriptEnabledOverride = !siteJs) }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("site_shield_js"),
+                            )
+                            DockSelectorPill(
+                                label = if (site3pCookies) "3P Cookie: Вкл" else "3P Cookie: Нет",
+                                selected = !site3pCookies,
+                                onClick = {
+                                    tick()
+                                    onUpdateSitePolicy(siteDomain) {
+                                        it.copy(
+                                            thirdPartyCookiesOverride = !site3pCookies,
+                                            permissionsRevoked = false,
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("site_shield_cookies"),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -731,15 +854,17 @@ private fun DockSelectorPill(
 }
 
 private fun copyUrlToClipboard(context: Context, text: String) {
+    val clean = com.example.core.security.BrowserSecurity.stripTrackingParams(text)
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    manager.setPrimaryClip(ClipData.newPlainText("url", text))
+    manager.setPrimaryClip(ClipData.newPlainText("url", clean))
 }
 
 private fun sharePageUrl(context: Context, url: String, title: String) {
+    val clean = com.example.core.security.BrowserSecurity.stripTrackingParams(url)
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_SUBJECT, title)
-        putExtra(Intent.EXTRA_TEXT, url)
+        putExtra(Intent.EXTRA_TEXT, clean)
     }
     context.startActivity(Intent.createChooser(intent, null))
 }

@@ -12,23 +12,27 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
+import android.webkit.SafeBrowsingResponse
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -36,18 +40,39 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.core.model.BrowserSettings
+import com.example.core.model.PendingDownloadRequest
+import com.example.core.model.PendingExternalIntentRequest
+import com.example.core.model.ProxyMode
+import com.example.core.model.SitePermissionRequest
+import com.example.core.model.SitePermissionType
+import com.example.core.model.SiteSecurityPolicy
+import com.example.core.security.AdBlockerEngine
 import com.example.core.security.BrowserSecurity
+import com.example.core.security.RedirectChainGuard
+import com.example.core.security.TrackerBlocklist
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.hypot
 
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 /**
  * Пул живых экземпляров Chromium WebView по ID вкладки.
- * Применяет строгие протоколы защиты: Safe Browsing, запрет mixed-content,
- * отклонённые невалидные SSL-сертификаты, фильтрацию схем, защиту загрузок,
- * блокировку всплывающих окон и запрет несанкционированных запросов к камере/геоданным.
+ * Максимальный профиль защиты:
+ * - Zero `addJavascriptInterface`, запрет `file://` и `content://`.
+ * - Явный `SafeBrowsingResponse.backToSafety(true)` и жёсткий отказ при SSL-ошибках.
+ * - Блокировка server-side 302 HTTP-даунгрейдов при HTTPS-Only (глобально и по сайтам).
+ * - Best-effort блокировка сторонних трекеров через `shouldInterceptRequest`.
+ * - Контроль цепочек перенаправлений `A -> B -> C` с отзывом прав для всех сайтов цепочки.
+ * - Подтверждение пользователя перед разрешениями сайтов, загрузками (с APK-предупреждением)
+ *   и открытием внешних приложений.
  */
 @Stable
 class ChromiumWebViewPool(
@@ -57,7 +82,189 @@ class ChromiumWebViewPool(
     private val webViews = mutableMapOf<String, WebView>()
     private val desktopFlags = mutableMapOf<String, Boolean>()
     private val defaultUserAgents = mutableMapOf<String, String>()
+    private val sslErrorsByTab = mutableMapOf<String, Boolean>()
+    private val currentMainHostByTab = mutableMapOf<String, String>()
+    private val redirectGuard = RedirectChainGuard()
+
+    private val pendingWebPermissionRequests =
+        mutableMapOf<String, Pair<PermissionRequest, List<String>>>()
+    private val pendingGeoRequests =
+        mutableMapOf<String, Pair<String, GeolocationPermissions.Callback>>()
+
     private var currentSettings: BrowserSettings = BrowserSettings()
+    private var currentSitePolicies: Map<String, SiteSecurityPolicy> = emptyMap()
+
+    private val _visualRevision = MutableStateFlow(0)
+    val visualRevision: StateFlow<Int> = _visualRevision.asStateFlow()
+
+    private val blockedAdsCounter = AtomicInteger(0)
+    private val _blockedAdsCount = MutableStateFlow(0)
+    val blockedAdsCount: StateFlow<Int> = _blockedAdsCount.asStateFlow()
+
+    private data class TapOrigin(
+        val screenX: Float,
+        val screenY: Float,
+        val uptimeMs: Long,
+        val pageUrl: String,
+    )
+
+    private val lastTapByTab = mutableMapOf<String, TapOrigin>()
+
+    private val _customVideoView = MutableStateFlow<View?>(null)
+    val customVideoView: StateFlow<View?> = _customVideoView.asStateFlow()
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+    fun exitFullscreenVideo() {
+        val cb = customViewCallback
+        customViewCallback = null
+        val activeView = _customVideoView.value
+        _customVideoView.value = null
+        (activeView?.parent as? ViewGroup)?.removeView(activeView)
+        try {
+            cb?.onCustomViewHidden()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun notifyVisualChanged() {
+        _visualRevision.value = _visualRevision.value + 1
+    }
+
+    private fun incrementBlockedAds() {
+        _blockedAdsCount.value = blockedAdsCounter.incrementAndGet()
+    }
+
+    private fun policyForUrl(url: String?): SiteSecurityPolicy? {
+        val domain = BrowserSecurity.extractRegistrableDomain(url) ?: return null
+        return currentSitePolicies[domain]
+    }
+
+    private fun effectiveHttpsOnly(url: String?): Boolean =
+        policyForUrl(url)?.httpsOnlyOverride ?: currentSettings.httpsOnlyMode
+
+    private fun effectiveJsEnabled(url: String?): Boolean =
+        policyForUrl(url)?.javaScriptEnabledOverride ?: currentSettings.javaScriptEnabled
+
+    private fun effectiveBlockTrackers(url: String?): Boolean =
+        policyForUrl(url)?.blockTrackersOverride ?: currentSettings.blockTrackers
+
+    private fun effectiveBlockAds(url: String?): Boolean =
+        policyForUrl(url)?.blockAdsOverride ?: currentSettings.blockAds
+
+    private fun effectiveThirdPartyCookies(url: String?): Boolean {
+        val policy = policyForUrl(url)
+        if (policy?.permissionsRevoked == true) return false
+        return policy?.thirdPartyCookiesOverride ?: currentSettings.thirdPartyCookies
+    }
+
+    private fun injectCosmeticAdBlockIfEnabled(webView: WebView?, url: String?) {
+        val wv = webView ?: return
+        val target = url ?: wv.url
+        if (!effectiveBlockAds(target) || !effectiveJsEnabled(target)) return
+        if (!BrowserSecurity.isSafeWebUrl(target.orEmpty())) return
+        try {
+            wv.evaluateJavascript(AdBlockerEngine.cosmeticAdBlockScript, null)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun updateSitePolicies(policies: Map<String, SiteSecurityPolicy>) {
+        currentSitePolicies = policies
+        webViews.forEach { (_, wv) ->
+            applyEffectiveSiteSettings(wv, wv.url)
+        }
+    }
+
+    fun respondSitePermission(requestId: String, allow: Boolean) {
+        pendingWebPermissionRequests.remove(requestId)?.let { (req, resources) ->
+            if (allow) {
+                try {
+                    req.grant(resources.toTypedArray())
+                } catch (_: Exception) {
+                    req.deny()
+                }
+            } else {
+                try {
+                    req.deny()
+                } catch (_: Exception) {
+                }
+            }
+            return
+        }
+        pendingGeoRequests.remove(requestId)?.let { (origin, callback) ->
+            try {
+                callback.invoke(origin, allow, false)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun revokeActiveTabResources(domains: Collection<String>) {
+        val revokedSet = domains.mapNotNull {
+            BrowserSecurity.extractRegistrableDomainFromHost(it).takeIf(String::isNotEmpty)
+        }.toSet()
+        // Deny any queued prompts for revoked domains immediately
+        pendingWebPermissionRequests.entries.toList().forEach { (id, pair) ->
+            val originDomain = BrowserSecurity.extractRegistrableDomain(pair.first.origin?.toString())
+            if (originDomain != null && originDomain in revokedSet) {
+                pendingWebPermissionRequests.remove(id)
+                try {
+                    pair.first.deny()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        pendingGeoRequests.entries.toList().forEach { (id, pair) ->
+            val originDomain = BrowserSecurity.extractRegistrableDomain(pair.first)
+            if (originDomain != null && originDomain in revokedSet) {
+                pendingGeoRequests.remove(id)
+                try {
+                    pair.second.invoke(pair.first, false, false)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        webViews.values.forEach { wv ->
+            applyEffectiveSiteSettings(wv, wv.url)
+        }
+    }
+
+    fun enqueueApprovedDownload(context: Context, request: PendingDownloadRequest) {
+        val safeUrl = BrowserSecurity.sanitizeAndUpgradeUrl(request.url, effectiveHttpsOnly(request.url))
+            ?: return
+        val fileName = BrowserSecurity.sanitizeFileName(request.suggestedFileName)
+        var systemId = -1L
+        try {
+            val uri = Uri.parse(safeUrl)
+            val dmRequest = DownloadManager.Request(uri).apply {
+                setTitle(fileName)
+                setDescription(uri.host.orEmpty())
+                setMimeType(request.mimeType.ifBlank { "application/octet-stream" })
+                if (request.userAgent.isNotBlank()) {
+                    addRequestHeader("User-Agent", request.userAgent)
+                }
+                setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
+                )
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            }
+            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            systemId = manager?.enqueue(dmRequest) ?: -1L
+            Toast.makeText(
+                context,
+                context.getString(R.string.download_started),
+                Toast.LENGTH_SHORT,
+            ).show()
+        } catch (_: Exception) {
+        }
+        callbacks.onDownloadStarted(
+            url = safeUrl,
+            fileName = fileName,
+            mimeType = request.mimeType.ifBlank { "application/octet-stream" },
+            contentLength = request.contentLength,
+            systemDownloadId = systemId,
+        )
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
@@ -79,7 +286,7 @@ class ChromiumWebViewPool(
 
         val existing = webViews[tabId]
         if (existing != null) {
-            applyWebSettings(existing, settingsModel)
+            applyEffectiveSiteSettings(existing, existing.url ?: initialUrl)
             if (desktopFlags[tabId] != isDesktop) {
                 applyDesktopMode(existing, tabId, isDesktop, reload = false)
             }
@@ -112,45 +319,61 @@ class ChromiumWebViewPool(
                     userAgentString = DESKTOP_USER_AGENT
                 }
             }
-            applyWebSettings(this, settingsModel)
+            applyEffectiveSiteSettings(this, initialUrl)
+            setOnScrollChangeListener { _, _, _, _, _ ->
+                notifyVisualChanged()
+            }
+
+            // Record exact last tap location natively (zero JS bridge) so downloads launch the orb from the clicked button
+            var downX = 0f
+            var downY = 0f
+            @SuppressLint("ClickableViewAccessibility")
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX
+                        downY = event.rawY
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (hypot(event.rawX - downX, event.rawY - downY) < 28f) {
+                            lastTapByTab[tabId] = TapOrigin(
+                                screenX = event.rawX,
+                                screenY = event.rawY,
+                                uptimeMs = SystemClock.uptimeMillis(),
+                                pageUrl = (view as? WebView)?.url.orEmpty(),
+                            )
+                        }
+                    }
+                }
+                false
+            }
 
             setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
                 val rawUrl = url.orEmpty()
-                val safeUrl = BrowserSecurity.sanitizeAndUpgradeUrl(rawUrl, currentSettings.httpsOnlyMode)
+                val safeUrl = BrowserSecurity.sanitizeAndUpgradeUrl(rawUrl, effectiveHttpsOnly(rawUrl))
                     ?: return@setDownloadListener
                 val safeMime = mimeType.orEmpty().ifBlank { "application/octet-stream" }
                 val rawName = URLUtil.guessFileName(safeUrl, contentDisposition, safeMime)
                 val fileName = BrowserSecurity.sanitizeFileName(rawName)
-                var systemId = -1L
-                try {
-                    val uri = Uri.parse(safeUrl)
-                    val request = DownloadManager.Request(uri).apply {
-                        setTitle(fileName)
-                        setDescription(uri.host.orEmpty())
-                        setMimeType(safeMime)
-                        if (!userAgent.isNullOrBlank()) {
-                            addRequestHeader("User-Agent", userAgent)
-                        }
-                        setNotificationVisibility(
-                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
-                        )
-                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                    }
-                    val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-                    systemId = manager?.enqueue(request) ?: -1L
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.download_started),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                } catch (_: Exception) {
+                val isApkOrExec = BrowserSecurity.isExecutableOrApkDownload(fileName, safeMime)
+                val recentTap = lastTapByTab[tabId]?.takeIf {
+                    SystemClock.uptimeMillis() - it.uptimeMs <= 15_000L
                 }
-                callbacks.onDownloadStarted(
-                    url = safeUrl,
-                    fileName = fileName,
-                    mimeType = safeMime,
-                    contentLength = contentLength,
-                    systemDownloadId = systemId,
+                callbacks.onDownloadRequested(
+                    PendingDownloadRequest(
+                        url = safeUrl,
+                        userAgent = userAgent.orEmpty(),
+                        contentDisposition = contentDisposition.orEmpty(),
+                        mimeType = safeMime,
+                        contentLength = contentLength.coerceAtLeast(0L),
+                        suggestedFileName = fileName,
+                        isExecutableOrApk = isApkOrExec,
+                        bypassesProxy = currentSettings.proxyMode != ProxyMode.OFF,
+                        originScreenX = recentTap?.screenX ?: 0f,
+                        originScreenY = recentTap?.screenY ?: 0f,
+                        hasTapOrigin = recentTap != null,
+                        sourcePageUrl = recentTap?.pageUrl ?: currentMainHostByTab[tabId].orEmpty(),
+                    ),
                 )
             }
 
@@ -165,22 +388,85 @@ class ChromiumWebViewPool(
                     }
                     val scheme = uri.scheme?.lowercase() ?: return true
                     if (scheme == "http" || scheme == "https") {
+                        val urlStr = uri.toString()
+                        if (request.isForMainFrame && BrowserSecurity.hasControlOrWhitespaceEvasion(urlStr)) {
+                            return true
+                        }
+                        val currentPageUrl = currentMainHostByTab[tabId]?.let { "https://$it" }
+                        if (effectiveBlockAds(currentPageUrl) && AdBlockerEngine.isBlockedPopunderNavigation(urlStr)) {
+                            incrementBlockedAds()
+                            return true
+                        }
+                        if (request.isForMainFrame && currentSettings.redirectChainGuardEnabled && request.isRedirect) {
+                            redirectGuard.onNavigationHop(tabId, urlStr)?.let { alert ->
+                                callbacks.onRedirectChainDetected(tabId, alert)
+                            }
+                        }
                         val upgraded = BrowserSecurity.sanitizeAndUpgradeUrl(
-                            rawUrl = uri.toString(),
-                            httpsOnly = currentSettings.httpsOnlyMode,
+                            rawUrl = urlStr,
+                            httpsOnly = effectiveHttpsOnly(urlStr),
                         )
-                        if (upgraded != null && upgraded != uri.toString() && request.isForMainFrame) {
+                        if (upgraded != null && upgraded != urlStr && request.isForMainFrame) {
                             view?.loadUrl(upgraded)
                             return true
                         }
                         return false
                     }
-                    val externalIntent = BrowserSecurity.buildSafeExternalIntent(uri) ?: return true
-                    return try {
-                        context.startActivity(externalIntent)
-                        true
-                    } catch (_: Exception) {
-                        true
+                    if (BrowserSecurity.isValidExternalScheme(scheme)) {
+                        val summary = uri.schemeSpecificPart?.take(120).orEmpty()
+                        callbacks.onExternalIntentRequested(
+                            PendingExternalIntentRequest(
+                                uriString = uri.toString(),
+                                scheme = scheme,
+                                summary = summary,
+                            ),
+                        )
+                    }
+                    return true
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): WebResourceResponse? {
+                    val req = request ?: return null
+                    if (req.isForMainFrame) return null
+                    val reqHost = req.url?.host ?: return null
+                    val reqPath = req.url?.path
+                    val pageHost = currentMainHostByTab[tabId]
+                    val pageUrl = pageHost?.let { "https://$it" }
+                    val blockAd = effectiveBlockAds(pageUrl) &&
+                        AdBlockerEngine.isBlockedAdRequest(reqHost, reqPath, pageHost)
+                    val blockTracker = effectiveBlockTrackers(pageUrl) &&
+                        TrackerBlocklist.isBlockedTracker(reqHost, pageHost)
+                    if (blockAd || blockTracker) {
+                        if (blockAd) incrementBlockedAds()
+                        return WebResourceResponse(
+                            "text/plain",
+                            "UTF-8",
+                            ByteArrayInputStream(ByteArray(0)),
+                        )
+                    }
+                    return null
+                }
+
+                override fun onSafeBrowsingHit(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    threatType: Int,
+                    callback: SafeBrowsingResponse?,
+                ) {
+                    // Никогда не пропускаем предупреждения Safe Browsing молча
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        callback?.backToSafety(true)
+                    }
+                    if (request?.isForMainFrame == true) {
+                        sslErrorsByTab[tabId] = true
+                        callbacks.onSslStatusChanged(tabId, isSecure = false, sslErrorOccurred = true)
+                        callbacks.onPageError(
+                            tabId = tabId,
+                            message = context.getString(R.string.safe_browsing_blocked_error),
+                        )
                     }
                 }
 
@@ -191,6 +477,8 @@ class ChromiumWebViewPool(
                 ) {
                     // Никогда не пропускаем невалидные/подменённые сертификаты
                     handler?.cancel()
+                    sslErrorsByTab[tabId] = true
+                    callbacks.onSslStatusChanged(tabId, isSecure = false, sslErrorOccurred = true)
                     callbacks.onPageError(
                         tabId = tabId,
                         message = context.getString(R.string.ssl_blocked_error),
@@ -199,18 +487,58 @@ class ChromiumWebViewPool(
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     val target = url.orEmpty()
+                    if (BrowserSecurity.isBlockedSchemeString(target)) {
+                        view?.stopLoading()
+                        return
+                    }
+                    val host = BrowserSecurity.extractHost(target)
+                    if (!host.isNullOrBlank()) {
+                        currentMainHostByTab[tabId] = host
+                    }
+
+                    // Блокируем серверный 302-даунгрейд с HTTPS на HTTP при включённом HTTPS-Only
+                    if (target.startsWith("http://", ignoreCase = true) &&
+                        effectiveHttpsOnly(target) &&
+                        !BrowserSecurity.isLoopbackHost(host)
+                    ) {
+                        view?.stopLoading()
+                        callbacks.onSslStatusChanged(tabId, isSecure = false, sslErrorOccurred = false)
+                        callbacks.onPageError(
+                            tabId = tabId,
+                            message = context.getString(R.string.https_downgrade_blocked_error),
+                        )
+                        return
+                    }
+
+                    if (currentSettings.redirectChainGuardEnabled && BrowserSecurity.isSafeWebUrl(target)) {
+                        redirectGuard.onNavigationHop(tabId, target)?.let { alert ->
+                            callbacks.onRedirectChainDetected(tabId, alert)
+                        }
+                    }
+
+                    sslErrorsByTab[tabId] = false
+                    applyEffectiveSiteSettings(view ?: return, target)
+
+                    val isHttps = target.startsWith("https://", ignoreCase = true)
+                    val secureNow = isHttps && view.certificate != null && sslErrorsByTab[tabId] != true
                     callbacks.onPageStarted(tabId, target)
+                    callbacks.onSslStatusChanged(tabId, isSecure = secureNow, sslErrorOccurred = false)
                     callbacks.onHistoryStateChanged(
                         tabId = tabId,
-                        canGoBack = view?.canGoBack() == true,
-                        canGoForward = view?.canGoForward() == true,
+                        canGoBack = view.canGoBack(),
+                        canGoForward = view.canGoForward(),
                     )
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     val target = url.orEmpty()
                     val title = view?.title.orEmpty()
+                    val hasSslError = sslErrorsByTab[tabId] == true
+                    val secureNow = target.startsWith("https://", ignoreCase = true) &&
+                        view?.certificate != null &&
+                        !hasSslError
                     callbacks.onPageFinished(tabId, target, title)
+                    callbacks.onSslStatusChanged(tabId, isSecure = secureNow, sslErrorOccurred = hasSslError)
                     callbacks.onHistoryStateChanged(
                         tabId = tabId,
                         canGoBack = view?.canGoBack() == true,
@@ -219,6 +547,8 @@ class ChromiumWebViewPool(
                     if (BrowserSecurity.isSafeWebUrl(target)) {
                         callbacks.onVisitCommitted(target, title)
                     }
+                    injectCosmeticAdBlockIfEnabled(view, target)
+                    notifyVisualChanged()
                 }
 
                 override fun onReceivedError(
@@ -241,7 +571,7 @@ class ChromiumWebViewPool(
                     destroyTab(tabId)
                     callbacks.onPageError(
                         tabId = tabId,
-                        message = "Renderer process restarted",
+                        message = context.getString(R.string.page_load_error),
                     )
                     return true
                 }
@@ -250,6 +580,12 @@ class ChromiumWebViewPool(
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     callbacks.onProgressChanged(tabId, newProgress)
+                    if (newProgress == 35 || newProgress == 70 || newProgress == 100) {
+                        injectCosmeticAdBlockIfEnabled(view, view?.url)
+                    }
+                    if (newProgress >= 100 || newProgress % 25 == 0) {
+                        notifyVisualChanged()
+                    }
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -268,41 +604,94 @@ class ChromiumWebViewPool(
                     origin: String?,
                     callback: GeolocationPermissions.Callback?,
                 ) {
+                    val cb = callback ?: return
+                    val safeOrigin = origin.orEmpty()
+                    val domain = BrowserSecurity.extractRegistrableDomain(safeOrigin)
+                    if (domain.isNullOrBlank()) {
+                        cb.invoke(safeOrigin, false, false)
+                        return
+                    }
                     val hasSystemPerm = ContextCompat.checkSelfPermission(
                         context,
                         Manifest.permission.ACCESS_COARSE_LOCATION,
                     ) == PackageManager.PERMISSION_GRANTED
-                    val allow = hasSystemPerm && currentSettings.allowSiteLocation
-                    callback?.invoke(origin, allow, false)
+                    val policy = currentSitePolicies[domain]
+                    if (!hasSystemPerm || policy?.permissionsRevoked == true) {
+                        cb.invoke(safeOrigin, false, false)
+                        return
+                    }
+                    if (policy?.allowLocation == true) {
+                        cb.invoke(safeOrigin, true, false)
+                        return
+                    }
+                    val req = SitePermissionRequest(
+                        domain = domain,
+                        types = listOf(SitePermissionType.LOCATION),
+                        isRevokedDomain = false,
+                    )
+                    pendingGeoRequests[req.id] = safeOrigin to cb
+                    callbacks.onSitePermissionRequest(req)
                 }
 
                 override fun onPermissionRequest(request: PermissionRequest?) {
                     val req = request ?: return
+                    val domain = BrowserSecurity.extractRegistrableDomain(req.origin?.toString())
+                    if (domain.isNullOrBlank()) {
+                        req.deny()
+                        return
+                    }
+                    val policy = currentSitePolicies[domain]
+                    if (policy?.permissionsRevoked == true) {
+                        req.deny()
+                        return
+                    }
                     val requested = req.resources ?: emptyArray()
-                    val grantedResources = requested.filter { res ->
+                    val validResources = mutableListOf<String>()
+                    val promptTypes = mutableListOf<SitePermissionType>()
+                    var allAlreadyApproved = true
+
+                    requested.forEach { res ->
                         when (res) {
                             PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
-                                currentSettings.allowSiteCamera &&
-                                    ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.CAMERA,
-                                    ) == PackageManager.PERMISSION_GRANTED
+                                val hasSys = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.CAMERA,
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasSys) {
+                                    validResources.add(res)
+                                    promptTypes.add(SitePermissionType.CAMERA)
+                                    if (policy?.allowCamera != true) allAlreadyApproved = false
+                                }
                             }
                             PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
-                                currentSettings.allowSiteMic &&
-                                    ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO,
-                                    ) == PackageManager.PERMISSION_GRANTED
+                                val hasSys = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO,
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasSys) {
+                                    validResources.add(res)
+                                    promptTypes.add(SitePermissionType.MICROPHONE)
+                                    if (policy?.allowMic != true) allAlreadyApproved = false
+                                }
                             }
-                            else -> false
                         }
                     }
-                    if (grantedResources.isNotEmpty()) {
-                        req.grant(grantedResources.toTypedArray())
-                    } else {
+
+                    if (validResources.isEmpty()) {
                         req.deny()
+                        return
                     }
+                    if (allAlreadyApproved) {
+                        req.grant(validResources.toTypedArray())
+                        return
+                    }
+                    val uiReq = SitePermissionRequest(
+                        domain = domain,
+                        types = promptTypes.distinct(),
+                        isRevokedDomain = false,
+                    )
+                    pendingWebPermissionRequests[uiReq.id] = req to validResources
+                    callbacks.onSitePermissionRequest(uiReq)
                 }
 
                 override fun onShowFileChooser(
@@ -332,30 +721,52 @@ class ChromiumWebViewPool(
                         false
                     }
                 }
+                override fun onShowCustomView(
+                    view: View?,
+                    callback: CustomViewCallback?,
+                ) {
+                    val v = view ?: return
+                    if (_customVideoView.value != null) {
+                        callback?.onCustomViewHidden()
+                        return
+                    }
+                    customViewCallback = callback
+                    _customVideoView.value = v
+                }
+
+                override fun onHideCustomView() {
+                    exitFullscreenVideo()
+                }
             }
         }
 
         webViews[tabId] = webView
-        val safeInitial = BrowserSecurity.sanitizeAndUpgradeUrl(initialUrl, settingsModel.httpsOnlyMode)
+        val safeInitial = BrowserSecurity.sanitizeAndUpgradeUrl(initialUrl, effectiveHttpsOnly(initialUrl))
         if (!safeInitial.isNullOrBlank()) {
+            redirectGuard.onUserInitiatedNavigation(tabId, safeInitial)
             webView.loadUrl(safeInitial)
         }
         return webView
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun applyWebSettings(webView: WebView, model: BrowserSettings) {
+    private fun applyEffectiveSiteSettings(webView: WebView, url: String?) {
+        val jsEnabled = effectiveJsEnabled(url)
+        val thirdPartyCookies = effectiveThirdPartyCookies(url)
+        val policy = policyForUrl(url)
+        val blockPopups = if (policy?.permissionsRevoked == true) true else (currentSettings.blockPopups || effectiveBlockAds(url))
+
         webView.settings.apply {
-            javaScriptEnabled = model.javaScriptEnabled
-            javaScriptCanOpenWindowsAutomatically = !model.blockPopups
-            builtInZoomControls = model.zoomEnabled
-            setSupportZoom(model.zoomEnabled)
+            javaScriptEnabled = jsEnabled
+            javaScriptCanOpenWindowsAutomatically = !blockPopups
+            builtInZoomControls = currentSettings.zoomEnabled
+            setSupportZoom(currentSettings.zoomEnabled)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                safeBrowsingEnabled = model.safeBrowsingEnabled
+                safeBrowsingEnabled = currentSettings.safeBrowsingEnabled
             }
         }
         try {
-            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, model.thirdPartyCookies)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, thirdPartyCookies)
         } catch (_: Exception) {
         }
     }
@@ -364,24 +775,32 @@ class ChromiumWebViewPool(
         when (command) {
             is EngineCommand.LoadUrl -> {
                 val wv = webViews[command.tabId] ?: return
-                val safe = BrowserSecurity.sanitizeAndUpgradeUrl(command.url, currentSettings.httpsOnlyMode)
+                val safe = BrowserSecurity.sanitizeAndUpgradeUrl(command.url, effectiveHttpsOnly(command.url))
                 if (!safe.isNullOrBlank()) {
+                    redirectGuard.onUserInitiatedNavigation(command.tabId, safe)
+                    applyEffectiveSiteSettings(wv, safe)
                     wv.loadUrl(safe)
                 }
             }
             is EngineCommand.GoBack -> {
                 val wv = webViews[command.tabId] ?: return
                 if (wv.canGoBack()) {
+                    redirectGuard.onUserInitiatedNavigation(command.tabId)
                     wv.goBack()
                 }
             }
             is EngineCommand.GoForward -> {
                 val wv = webViews[command.tabId] ?: return
                 if (wv.canGoForward()) {
+                    redirectGuard.onUserInitiatedNavigation(command.tabId)
                     wv.goForward()
                 }
             }
-            is EngineCommand.Reload -> webViews[command.tabId]?.reload()
+            is EngineCommand.Reload -> {
+                val wv = webViews[command.tabId] ?: return
+                redirectGuard.onUserInitiatedNavigation(command.tabId, wv.url)
+                wv.reload()
+            }
             is EngineCommand.Stop -> webViews[command.tabId]?.stopLoading()
             is EngineCommand.SetDesktopMode -> {
                 val wv = webViews[command.tabId] ?: return
@@ -389,16 +808,19 @@ class ChromiumWebViewPool(
             }
             is EngineCommand.ApplySettings -> {
                 currentSettings = command.settings
-                webViews.values.forEach { applyWebSettings(it, command.settings) }
+                webViews.values.forEach { applyEffectiveSiteSettings(it, it.url) }
+            }
+            is EngineCommand.UpdateSitePolicies -> {
+                updateSitePolicies(command.policies)
             }
             is EngineCommand.ClearSiteData -> {
-                clearAllSiteData()
+                clearAllSiteData(includeHistory = command.includeHistory)
             }
             is EngineCommand.DestroyTab -> destroyTab(command.tabId)
         }
     }
 
-    private fun clearAllSiteData() {
+    fun clearAllSiteData(includeHistory: Boolean = false) {
         try {
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
@@ -412,6 +834,9 @@ class ChromiumWebViewPool(
             try {
                 wv.clearCache(true)
                 wv.clearFormData()
+                if (includeHistory) {
+                    wv.clearHistory()
+                }
             } catch (_: Exception) {
             }
         }
@@ -428,7 +853,7 @@ class ChromiumWebViewPool(
             val maxH = if (safeScale <= 0.3f) 640 else 960
             val bmpW = (w * safeScale).toInt().coerceIn(1, maxW)
             val bmpH = (h * safeScale).toInt().coerceIn(1, maxH)
-            val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.RGB_565)
+            val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             canvas.scale(bmpW.toFloat() / w.toFloat(), bmpH.toFloat() / h.toFloat())
             wv.draw(canvas)
@@ -455,6 +880,10 @@ class ChromiumWebViewPool(
     fun canGoBack(tabId: String): Boolean = webViews[tabId]?.canGoBack() == true
 
     fun destroyTab(tabId: String) {
+        redirectGuard.clearTab(tabId)
+        sslErrorsByTab.remove(tabId)
+        currentMainHostByTab.remove(tabId)
+        lastTapByTab.remove(tabId)
         val wv = webViews.remove(tabId) ?: return
         desktopFlags.remove(tabId)
         defaultUserAgents.remove(tabId)
@@ -464,7 +893,16 @@ class ChromiumWebViewPool(
     }
 
     fun destroyAll() {
+        exitFullscreenVideo()
         webViews.keys.toList().forEach(::destroyTab)
+        pendingWebPermissionRequests.values.forEach { (req, _) ->
+            try { req.deny() } catch (_: Exception) {}
+        }
+        pendingWebPermissionRequests.clear()
+        pendingGeoRequests.values.forEach { (origin, cb) ->
+            try { cb.invoke(origin, false, false) } catch (_: Exception) {}
+        }
+        pendingGeoRequests.clear()
     }
 }
 

@@ -1,7 +1,10 @@
 package com.example
 
+import android.content.Context
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.HapticFeedbackConstants
+import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -11,12 +14,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -35,11 +41,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -59,6 +66,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -68,6 +79,8 @@ import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurHost
 import com.example.core.blur.NaturalBlurSurface
 import com.example.core.data.AppUpdateChecker
+import com.example.core.data.DownloadProgressState
+import com.example.core.data.DownloadProgressTracker
 import com.example.core.model.ActiveSheet
 import com.example.core.model.DockPinState
 import com.example.core.model.HomeShortcut
@@ -77,13 +90,29 @@ import com.example.core.motion.EwMotion
 import com.example.core.permissions.BrowserPermissionType
 import com.example.core.permissions.BrowserPermissionsHelper
 import com.example.core.security.BrowserSecurity
-import com.example.core.sensors.LocalDepthParallax
-import com.example.core.sensors.rememberFaceDepthTracker
+import com.example.core.security.DownloadConfirmDialog
+import com.example.core.security.ExternalIntentConfirmDialog
+import com.example.core.security.RedirectChainBanner
+import com.example.core.security.SitePermissionConfirmDialog
+import com.example.core.share.LINK_CONTEXT_ACTIONS
+import com.example.core.share.LinkContextAction
+import com.example.core.share.NearbyShareSheetDialog
+import com.example.core.share.NearbyShareTab
+import com.example.core.share.QrCodeShareDialog
+import com.example.core.share.ReceivedNearbyUrlDialog
+import com.example.core.sync.GroupSyncRepository
+import com.example.core.sync.GroupsSyncDialog
+import com.example.core.sync.LocalDeviceLabel
+import com.example.core.sync.SyncAuthHelper
+import com.example.core.sync.SyncAuthState
+import com.example.core.sync.findActivity
 import com.example.engine.ChromiumWebViewPool
 import com.example.engine.WebFileChooserRequest
 import com.example.features.browser.BrowserScreen
 import com.example.features.browser.CustomFilePickerOverlay
 import com.example.features.dock.MorphingDock
+import com.example.features.effects.DownloadOrbFlyEvent
+import com.example.features.effects.DownloadOrbFlyOverlay
 import com.example.features.effects.FavoriteFlyEvent
 import com.example.features.effects.FavoriteWaveFlyOverlay
 import com.example.features.home.InteractiveLogoCanvas
@@ -117,24 +146,16 @@ fun BrowserApp(
         mutableStateOf(BrowserPermissionsHelper.snapshotStatuses(context))
     }
     var pendingPermissionType by remember { mutableStateOf<BrowserPermissionType?>(null) }
-    var pendingEnableFaceParallax by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         val requestedType = pendingPermissionType
-        val enableFaceDepthAfterGrant = pendingEnableFaceParallax
         pendingPermissionType = null
-        pendingEnableFaceParallax = false
         permissionStatuses = BrowserPermissionsHelper.snapshotStatuses(context)
         if (granted && requestedType != null) {
             when (requestedType) {
-                BrowserPermissionType.CAMERA -> viewModel.updateSettings {
-                    it.copy(
-                        allowSiteCamera = true,
-                        faceDepthParallaxEnabled = if (enableFaceDepthAfterGrant) true else it.faceDepthParallaxEnabled,
-                    )
-                }
+                BrowserPermissionType.CAMERA -> viewModel.updateSettings { it.copy(allowSiteCamera = true) }
                 BrowserPermissionType.MICROPHONE -> viewModel.updateSettings { it.copy(allowSiteMic = true) }
                 BrowserPermissionType.LOCATION -> viewModel.updateSettings { it.copy(allowSiteLocation = true) }
                 else -> {}
@@ -233,7 +254,175 @@ fun BrowserApp(
         }
     }
 
-    LaunchedEffect(Unit) {
+    val customVideoView by webViewPool.customVideoView.collectAsStateWithLifecycle()
+
+    // Live download tracking + orb fly-and-impact physics state
+    var downloadProgressMap by remember { mutableStateOf<Map<Long, DownloadProgressState>>(emptyMap()) }
+    var menuButtonCenterInRoot by remember { mutableStateOf(Offset.Zero) }
+    var downloadOrbEvent by remember { mutableStateOf<DownloadOrbFlyEvent?>(null) }
+    val menuImpactX = remember { Animatable(0f) }
+    val menuImpactY = remember { Animatable(0f) }
+    val menuImpactScale = remember { Animatable(1f) }
+    var downloadJustStartedPulse by remember { mutableStateOf(false) }
+
+    LaunchedEffect(downloadJustStartedPulse) {
+        if (downloadJustStartedPulse) {
+            delay(2600L)
+            downloadJustStartedPulse = false
+        }
+    }
+
+    val downloadIdsKey = remember(state.downloads) {
+        state.downloads.map { it.systemDownloadId }.filter { it > 0L }
+    }
+    LaunchedEffect(downloadIdsKey, context) {
+        if (downloadIdsKey.isEmpty()) {
+            downloadProgressMap = emptyMap()
+            return@LaunchedEffect
+        }
+        while (true) {
+            val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                DownloadProgressTracker.query(context, downloadIdsKey)
+            }
+            downloadProgressMap = snapshot
+            val anyRunning = snapshot.values.any { it.isActive }
+            if (!anyRunning) break
+            delay(500L)
+        }
+    }
+
+    val activeDownloadStates = remember(downloadProgressMap) {
+        downloadProgressMap.values.filter { it.isRunning }
+    }
+    val hasActiveDownloads = activeDownloadStates.isNotEmpty() ||
+        downloadOrbEvent != null ||
+        downloadJustStartedPulse
+    val aggregateDownloadProgress = remember(activeDownloadStates) {
+        if (activeDownloadStates.isEmpty()) {
+            -1f
+        } else {
+            val knownTotal = activeDownloadStates.sumOf { if (it.totalBytes > 0L) it.totalBytes else 0L }
+            val knownDone = activeDownloadStates.sumOf { if (it.totalBytes > 0L) it.bytesDownloaded else 0L }
+            if (knownTotal > 0L) {
+                (knownDone.toFloat() / knownTotal.toFloat()).coerceIn(0f, 1f)
+            } else {
+                -1f
+            }
+        }
+    }
+
+    // Groups & Cloud Sync (Google Sign-In only via CredentialManager)
+    val syncPrefs = remember(context) {
+        context.getSharedPreferences("eugenew_group_sync", Context.MODE_PRIVATE)
+    }
+    val groupSyncRepo = remember(context) { GroupSyncRepository(context) }
+    var syncAuthState by remember { mutableStateOf(SyncAuthHelper.currentAuthState()) }
+    var groupsDialogVisible by remember { mutableStateOf(false) }
+    var activeGroupId by remember {
+        mutableStateOf(syncPrefs.getString("active_group_id", null)?.takeIf { it.isNotBlank() })
+    }
+    var autoSyncHistory by remember {
+        mutableStateOf(syncPrefs.getBoolean("auto_sync_history", true))
+    }
+    var lastSyncedUrl by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(
+        activeTab.id,
+        activeTab.url,
+        activeTab.title,
+        activeTab.isLoading,
+        activeTab.isHome,
+        activeGroupId,
+        autoSyncHistory,
+        syncAuthState,
+        state.settings.saveHistory,
+    ) {
+        val groupId = activeGroupId ?: return@LaunchedEffect
+        if (!autoSyncHistory || !state.settings.saveHistory) return@LaunchedEffect
+        if (syncAuthState !is SyncAuthState.SignedIn) return@LaunchedEffect
+        if (activeTab.isHome || activeTab.isLoading) return@LaunchedEffect
+        val url = activeTab.url.trim()
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return@LaunchedEffect
+        val dedupeKey = "$groupId|$url"
+        if (lastSyncedUrl == dedupeKey) return@LaunchedEffect
+        lastSyncedUrl = dedupeKey
+        groupSyncRepo.pushHistoryEntry(
+            groupId = groupId,
+            title = activeTab.title,
+            url = url,
+            deviceName = LocalDeviceLabel.current(),
+        )
+    }
+
+    // iOS-style hold-and-slide link context menu + QR + Bluetooth/NFC nearby share
+    var linkMenuVisible by remember { mutableStateOf(false) }
+    var linkMenuUrl by remember { mutableStateOf("") }
+    var linkMenuAnchorBounds by remember { mutableStateOf(Rect.Zero) }
+    var linkMenuItemBounds by remember { mutableStateOf<List<Rect>>(emptyList()) }
+    var linkMenuHoveredIndex by remember { mutableStateOf<Int?>(null) }
+
+    var qrDialogUrl by remember { mutableStateOf<String?>(null) }
+    var nearbyShareVisible by remember { mutableStateOf(false) }
+    var nearbyShareUrl by remember { mutableStateOf("") }
+    var nearbyShareInitialTab by remember { mutableStateOf(NearbyShareTab.BLUETOOTH) }
+    var receivedNearbyUrl by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val resolveLinkMenuHoveredIndex: (Offset) -> Int? = { rootPos ->
+        val valid = linkMenuItemBounds
+        if (valid.isEmpty() || valid.all { it == Rect.Zero }) {
+            null
+        } else {
+            val minLeft = valid.filter { it != Rect.Zero }.minOfOrNull { it.left } ?: Float.MAX_VALUE
+            val maxRight = valid.filter { it != Rect.Zero }.maxOfOrNull { it.right } ?: Float.MIN_VALUE
+            if (rootPos.x < minLeft - 140f || rootPos.x > maxRight + 140f) {
+                null
+            } else {
+                val found = valid.indexOfFirst { rect ->
+                    rect != Rect.Zero &&
+                        rootPos.y >= rect.top - 6f &&
+                        rootPos.y <= rect.bottom + 6f
+                }
+                if (found >= 0) found else null
+            }
+        }
+    }
+
+    val handleLinkContextAction: (LinkContextAction, String) -> Unit = { action, rawUrl ->
+        linkMenuVisible = false
+        linkMenuHoveredIndex = null
+        val target = rawUrl.trim()
+        when (action) {
+            LinkContextAction.COPY -> {
+                val clean = BrowserSecurity.stripTrackingParams(target)
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("url", clean))
+                Toast.makeText(context, context.getString(R.string.link_copied), Toast.LENGTH_SHORT).show()
+            }
+            LinkContextAction.QR_CODE -> {
+                qrDialogUrl = target
+            }
+            LinkContextAction.BLUETOOTH -> {
+                nearbyShareUrl = target
+                nearbyShareInitialTab = NearbyShareTab.BLUETOOTH
+                nearbyShareVisible = true
+            }
+            LinkContextAction.NFC -> {
+                nearbyShareUrl = target
+                nearbyShareInitialTab = NearbyShareTab.NFC
+                nearbyShareVisible = true
+            }
+        }
+    }
+
+    LaunchedEffect(state.dockMode) {
+        if (state.dockMode != com.example.core.model.DockMode.SEARCH && linkMenuVisible) {
+            linkMenuVisible = false
+            linkMenuHoveredIndex = null
+        }
+    }
+
+    LaunchedEffect(state.settings.autoCheckUpdatesOnLaunch) {
+        if (!state.settings.autoCheckUpdatesOnLaunch) return@LaunchedEffect
         delay(2200L)
         if (updateState is AppUpdateChecker.UpdateState.Idle) {
             updateState = AppUpdateChecker.UpdateState.Checking
@@ -247,34 +436,69 @@ fun BrowserApp(
         }
     }
 
+    // Быстрый выбор вкладки через зажатие кнопки «Недавние» -> движение вверх -> влево/вправо
+    var isTabsQuickScrubbing by remember { mutableStateOf(false) }
+    var tabsQuickScrubStartPage by remember { mutableIntStateOf(0) }
+    var tabsQuickScrubDeltaX by remember { mutableFloatStateOf(0f) }
+    var tabsQuickScrubPage by remember { mutableIntStateOf(0) }
+
     val orbBlurLifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(
         orbBlurLifecycleOwner,
         dockPinState,
         activeTab.id,
         activeTab.isHome,
+        state.isAnyOverlayOpen,
         state.settings.dockOrbBlurEnabled,
         state.settings.lowEndDeviceMode,
+        isTabsQuickScrubbing,
     ) {
-        if (dockPinState != DockPinState.BAR &&
-            !activeTab.isHome &&
-            state.settings.dockOrbBlurEnabled &&
-            !state.settings.lowEndDeviceMode
-        ) {
+        val shouldCapture = !activeTab.isHome &&
+            !state.settings.lowEndDeviceMode &&
+            (dockPinState == DockPinState.BAR || state.settings.dockOrbBlurEnabled)
+        if (!shouldCapture) {
+            orbBackdropBitmap = null
+        } else if (!state.isAnyOverlayOpen && !isTabsQuickScrubbing) {
+            val minIntervalMs = if (dockPinState == DockPinState.BAR) 55L else 85L
+            val idleIntervalMs = if (dockPinState == DockPinState.BAR) 420L else 120L
             orbBlurLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                while (true) {
+                var lastCaptureMs = 0L
+                val captureNow: () -> Boolean = {
                     val bmp = webViewPool.captureSnapshot(activeTab.id, scale = 0.22f)
                     if (bmp != null) {
+                        lastCaptureMs = android.os.SystemClock.uptimeMillis()
                         try {
                             orbBackdropBitmap = bmp.asImageBitmap()
                         } catch (_: Exception) {
                         }
+                        true
+                    } else {
+                        false
                     }
-                    delay(95L)
+                }
+                // Сразу захватываем первый кадр при открытии вкладки
+                if (!captureNow()) {
+                    delay(80L)
+                    captureNow()
+                }
+                // Реагируем на скролл и загрузку страницы без лишней нагрузки в покое
+                launch {
+                    webViewPool.visualRevision.collect {
+                        val elapsed = android.os.SystemClock.uptimeMillis() - lastCaptureMs
+                        if (elapsed < minIntervalMs) {
+                            delay(minIntervalMs - elapsed)
+                        }
+                        captureNow()
+                    }
+                }
+                while (true) {
+                    delay(idleIntervalMs)
+                    val elapsed = android.os.SystemClock.uptimeMillis() - lastCaptureMs
+                    if (elapsed >= idleIntervalMs) {
+                        captureNow()
+                    }
                 }
             }
-        } else {
-            orbBackdropBitmap = null
         }
     }
 
@@ -411,6 +635,60 @@ fun BrowserApp(
         settlePullSheet(settingsPullProgress, velocityY, ActiveSheet.SETTINGS, state.isSettingsOverlayOpen)
     }
 
+    val selectRecentTabWithZoom: (String) -> Unit = { tabId ->
+        if (openingTabsTabId == null) {
+            openingTabsTabId = tabId
+            viewModel.selectTab(tabId, dismiss = false)
+            scope.launch {
+                openingTabsProgress.snapTo(0f)
+                openingTabsProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                )
+                viewModel.dismissOverlays()
+                tabsPullProgress.snapTo(0f)
+                openingTabsTabId = null
+                openingTabsProgress.snapTo(0f)
+            }
+        }
+    }
+
+    val handleTabsQuickScrubStart: () -> Unit = {
+        val startIdx = state.tabs.indexOfFirst { it.id == state.activeTabId }.coerceAtLeast(0)
+        tabsQuickScrubStartPage = startIdx
+        tabsQuickScrubPage = startIdx
+        tabsQuickScrubDeltaX = 0f
+        isTabsQuickScrubbing = true
+        viewModel.openSheet(ActiveSheet.TABS)
+        scope.launch {
+            tabsPullProgress.animateTo(1f, EwMotion.PullMorphOpenSpring)
+        }
+    }
+
+    val handleTabsQuickScrubDeltaX: (Float) -> Unit = { dx ->
+        tabsQuickScrubDeltaX += dx
+    }
+
+    val handleTabsQuickScrubEnd: (Boolean) -> Unit = { cancelled ->
+        val finalPage = tabsQuickScrubPage
+        isTabsQuickScrubbing = false
+        tabsQuickScrubDeltaX = 0f
+        if (cancelled) {
+            viewModel.dismissOverlays()
+            scope.launch { tabsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
+        } else {
+            if (state.settings.hapticsEnabled) {
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            }
+            if (finalPage in state.tabs.indices) {
+                selectRecentTabWithZoom(state.tabs[finalPage].id)
+            } else {
+                viewModel.createNewTab()
+                scope.launch { tabsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
+            }
+        }
+    }
+
     val handleToggleTabs: () -> Unit = {
         if (state.isTabsOverlayOpen || tabsPullProgress.value > 0.5f) {
             viewModel.dismissOverlays()
@@ -478,9 +756,25 @@ fun BrowserApp(
         state.tutorialStep == TutorialStep.GESTURE_TIPS ||
         state.tutorialStep == TutorialStep.FINISH_TELEGRAM
 
-    BackHandler(enabled = anyOverlayOrPull || isModalTutorial || (!activeTab.isHome && activeTab.canGoBack)) {
+    val anyFrostedDialogOpen = groupsDialogVisible ||
+        !qrDialogUrl.isNullOrBlank() ||
+        nearbyShareVisible ||
+        receivedNearbyUrl != null
+
+    BackHandler(enabled = customVideoView != null || anyFrostedDialogOpen || linkMenuVisible || anyOverlayOrPull || isModalTutorial || (!activeTab.isHome && activeTab.canGoBack)) {
         when {
+            customVideoView != null -> webViewPool.exitFullscreenVideo()
+            receivedNearbyUrl != null -> receivedNearbyUrl = null
+            nearbyShareVisible -> nearbyShareVisible = false
+            !qrDialogUrl.isNullOrBlank() -> qrDialogUrl = null
+            groupsDialogVisible -> groupsDialogVisible = false
+            linkMenuVisible -> {
+                linkMenuVisible = false
+                linkMenuHoveredIndex = null
+            }
             anyOverlayOrPull -> {
+                isTabsQuickScrubbing = false
+                tabsQuickScrubDeltaX = 0f
                 viewModel.dismissOverlays()
                 scope.launch { tabsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
                 scope.launch { pinnedPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
@@ -488,6 +782,26 @@ fun BrowserApp(
             }
             isModalTutorial -> viewModel.completeTutorial()
             !activeTab.isHome && activeTab.canGoBack -> viewModel.goBack()
+        }
+    }
+
+    // Chrome-like fullscreen HTML5 video: hide system bars & rotate freely to landscape
+    DisposableEffect(customVideoView, context, view) {
+        val videoActive = customVideoView != null
+        val activity = context.findActivity()
+        if (videoActive && activity != null) {
+            val prevOrientation = activity.requestedOrientation
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            val controller = WindowCompat.getInsetsController(activity.window, view)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                activity.requestedOrientation = prevOrientation
+            }
+        } else {
+            onDispose { }
         }
     }
 
@@ -502,21 +816,37 @@ fun BrowserApp(
         settingsPullProgress.value,
     )
 
-    val hasCameraPermission = permissionStatuses[BrowserPermissionType.CAMERA] == true
-    val faceDepthState = rememberFaceDepthTracker(
-        enabled = state.settings.faceDepthParallaxEnabled && state.settings.animationsEnabled,
-        hasCameraPermission = hasCameraPermission,
-    )
-
-    CompositionLocalProvider(LocalDepthParallax provides faceDepthState) {
     NaturalBlurHost(
         isOverlayActive = state.isAnyOverlayOpen ||
+            anyFrostedDialogOpen ||
+            linkMenuVisible ||
             showPermissionsPrompt ||
             showDefaultBrowserPrompt ||
             activeFileChooserRequest != null,
         externalBlurProgress = maxPullBlur,
         blurEnabled = !state.settings.lowEndDeviceMode,
         onDismissOverlay = {
+            if (receivedNearbyUrl != null) {
+                receivedNearbyUrl = null
+                return@NaturalBlurHost
+            }
+            if (nearbyShareVisible) {
+                nearbyShareVisible = false
+                return@NaturalBlurHost
+            }
+            if (!qrDialogUrl.isNullOrBlank()) {
+                qrDialogUrl = null
+                return@NaturalBlurHost
+            }
+            if (groupsDialogVisible) {
+                groupsDialogVisible = false
+                return@NaturalBlurHost
+            }
+            if (linkMenuVisible) {
+                linkMenuVisible = false
+                linkMenuHoveredIndex = null
+                return@NaturalBlurHost
+            }
             if (showPermissionsPrompt || showDefaultBrowserPrompt || activeFileChooserRequest != null) {
                 return@NaturalBlurHost
             }
@@ -554,6 +884,7 @@ fun BrowserApp(
                         pendingCommand = pendingCommand,
                         onCommandHandled = viewModel::onCommandHandled,
                         onRetry = viewModel::reloadOrStop,
+                        sitePolicies = state.sitePolicies,
                         isDockVisible = dockPinState == DockPinState.BAR,
                     )
                 }
@@ -572,24 +903,13 @@ fun BrowserApp(
                 hapticsEnabled = state.settings.hapticsEnabled,
                 openingTabId = openingTabsTabId,
                 openingProgress = openingTabsProgress.value,
+                isQuickScrubbing = isTabsQuickScrubbing,
+                quickScrubStartPage = tabsQuickScrubStartPage,
+                quickScrubDeltaX = tabsQuickScrubDeltaX,
+                onQuickScrubPageChanged = { page -> tabsQuickScrubPage = page },
                 onDragDelta = handleTabsDragDelta,
                 onDragEnd = handleTabsDragEnd,
-                onSelectTab = { tabId ->
-                    if (openingTabsTabId != null) return@TabsPullMorphOverlay
-                    openingTabsTabId = tabId
-                    viewModel.selectTab(tabId, dismiss = false)
-                    scope.launch {
-                        openingTabsProgress.snapTo(0f)
-                        openingTabsProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
-                        )
-                        viewModel.dismissOverlays()
-                        tabsPullProgress.snapTo(0f)
-                        openingTabsTabId = null
-                        openingTabsProgress.snapTo(0f)
-                    }
-                },
+                onSelectTab = selectRecentTabWithZoom,
                 onTogglePinTab = viewModel::togglePinTab,
                 onCloseTab = viewModel::closeTab,
                 onNewTab = {
@@ -670,11 +990,6 @@ fun BrowserApp(
                 onOpenExternalUrl = handleOpenSafeExternalUrl,
                 permissionStatuses = permissionStatuses,
                 onRequestPermission = handleRequestPermission,
-                isFaceTrackingActive = faceDepthState.isFaceDetected,
-                onRequestCameraForFaceDepth = {
-                    pendingEnableFaceParallax = true
-                    handleRequestPermission(BrowserPermissionType.CAMERA)
-                },
                 onDismiss = {
                     viewModel.dismissOverlays()
                     scope.launch { settingsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
@@ -682,7 +997,6 @@ fun BrowserApp(
             )
 
             // Единый нижний док + персонализируемые кнопки главного экрана
-            val dockDepthEnabled = state.settings.faceDepthParallaxEnabled && state.settings.animationsEnabled
             MorphingDock(
                 state = state,
                 dockPinState = dockPinState,
@@ -700,17 +1014,26 @@ fun BrowserApp(
                 searchPillAlpha = 1f,
                 orbBackdropBitmap = orbBackdropBitmap,
                 hasUpdateAvailable = updateState is AppUpdateChecker.UpdateState.UpdateAvailable,
+                downloadProgressMap = downloadProgressMap,
+                hasActiveDownloads = hasActiveDownloads,
+                downloadProgress = aggregateDownloadProgress,
+                menuImpactOffset = Offset(menuImpactX.value, menuImpactY.value),
+                menuImpactScale = menuImpactScale.value,
                 onUrlPillBoundsChanged = { bounds -> compactUrlPillBounds = bounds },
                 onSearchPillBoundsChanged = { bounds -> expandedSearchPillBounds = bounds },
                 onPlusButtonBoundsChanged = { bounds -> plusButtonBounds = bounds },
                 onDockPinStateChange = { dockPinState = it },
                 onTabsButtonPositioned = { center -> tabsButtonCenterInRoot = center },
+                onMenuButtonPositioned = { center -> menuButtonCenterInRoot = center },
                 onPinnedButtonPositioned = { center -> pinnedButtonCenterInRoot = center },
                 onSettingsButtonPositioned = { center -> settingsButtonCenterInRoot = center },
                 onTabsButtonBoundsChanged = { bounds -> tabsButtonBounds = bounds },
                 onSettingsButtonBoundsChanged = { bounds -> settingsButtonBounds = bounds },
                 onTabsDragDelta = handleTabsDragDelta,
                 onTabsDragEnd = handleTabsDragEnd,
+                onTabsQuickScrubStart = handleTabsQuickScrubStart,
+                onTabsQuickScrubDeltaX = handleTabsQuickScrubDeltaX,
+                onTabsQuickScrubEnd = handleTabsQuickScrubEnd,
                 onPinnedDragDelta = handlePinnedDragDelta,
                 onPinnedDragEnd = handlePinnedDragEnd,
                 onSettingsDragDelta = handleSettingsDragDelta,
@@ -747,16 +1070,61 @@ fun BrowserApp(
                 onSelectSearchEngine = viewModel::setSearchEngine,
                 onSelectTranslateLanguage = viewModel::setTranslateLanguage,
                 onUpdateSettings = viewModel::updateSettings,
-                onDismiss = viewModel::dismissOverlays,
-                modifier = if (dockDepthEnabled) {
-                    Modifier.graphicsLayer {
-                        translationX = faceDepthState.offsetX * 5.dp.toPx()
-                        translationY = faceDepthState.offsetY * 5.dp.toPx()
-                    }
-                } else {
-                    Modifier
+                onUpdateSitePolicy = viewModel::updateSitePolicy,
+                onResetSitePolicy = viewModel::resetSitePolicy,
+                onOpenNearbyReceive = {
+                    nearbyShareUrl = activeTab.url.takeIf { !activeTab.isHome }.orEmpty()
+                    nearbyShareInitialTab = NearbyShareTab.RECEIVE
+                    nearbyShareVisible = true
                 },
+                onOpenGroups = {
+                    viewModel.dismissOverlays()
+                    groupsDialogVisible = true
+                },
+                isLinkHoldMenuOpen = linkMenuVisible,
+                linkHoldHoveredIndex = linkMenuHoveredIndex,
+                onLinkHoldMenuStart = { url, anchor ->
+                    linkMenuUrl = url
+                    linkMenuAnchorBounds = anchor
+                    linkMenuItemBounds = emptyList()
+                    linkMenuHoveredIndex = null
+                    linkMenuVisible = true
+                },
+                onLinkHoldDragPosition = { rootPos ->
+                    if (linkMenuVisible) {
+                        linkMenuHoveredIndex = resolveLinkMenuHoveredIndex(rootPos)
+                    }
+                },
+                onLinkHoldRelease = { rootPos ->
+                    if (linkMenuVisible) {
+                        val hit = resolveLinkMenuHoveredIndex(rootPos) ?: linkMenuHoveredIndex
+                        if (hit != null && hit in LINK_CONTEXT_ACTIONS.indices) {
+                            handleLinkContextAction(LINK_CONTEXT_ACTIONS[hit].action, linkMenuUrl)
+                        } else {
+                            // Keep menu open for regular taps (authentic iOS behavior)
+                            linkMenuHoveredIndex = null
+                        }
+                    }
+                },
+                onLinkHoldMenuBoundsChanged = { bounds -> linkMenuItemBounds = bounds },
+                onLinkHoldActionSelected = { action -> handleLinkContextAction(action, linkMenuUrl) },
+                onLinkHoldMenuDismiss = {
+                    linkMenuVisible = false
+                    linkMenuHoveredIndex = null
+                },
+                onDismiss = viewModel::dismissOverlays,
             )
+
+            // Предупреждение о цепочке перенаправлений A -> B -> C в нижней панели над доком
+            if (!activeTab.isHome && !state.isAnyOverlayOpen) {
+                RedirectChainBanner(
+                    alert = activeTab.redirectAlert,
+                    onDismiss = { viewModel.dismissRedirectAlert(activeTab.id) },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 104.dp),
+                )
+            }
 
             // Полноэкранная волна-вспышка и перелёт окна в кнопку недавних
             FavoriteWaveFlyOverlay(
@@ -772,6 +1140,36 @@ fun BrowserApp(
                 },
                 onFinished = {
                     favoriteFlyEvent = null
+                },
+            )
+
+            // Белый светящийся кружок из нажатой кнопки "Скачать" -> ускоряется и бьёт в три точки с инерцией
+            DownloadOrbFlyOverlay(
+                event = downloadOrbEvent,
+                onImpact = { impactDir ->
+                    if (state.settings.hapticsEnabled) {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    }
+                    val impulsePx = with(density) { 14.dp.toPx() }
+                    val recoilSpring = spring<Float>(
+                        dampingRatio = 0.34f,
+                        stiffness = 340f,
+                    )
+                    scope.launch {
+                        menuImpactX.snapTo(impactDir.x * impulsePx)
+                        menuImpactX.animateTo(0f, recoilSpring)
+                    }
+                    scope.launch {
+                        menuImpactY.snapTo(impactDir.y * impulsePx)
+                        menuImpactY.animateTo(0f, recoilSpring)
+                    }
+                    scope.launch {
+                        menuImpactScale.snapTo(1.24f)
+                        menuImpactScale.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessMediumLow))
+                    }
+                },
+                onFinished = {
+                    downloadOrbEvent = null
                 },
             )
 
@@ -874,8 +1272,182 @@ fun BrowserApp(
                     req?.callback?.onReceiveValue(null)
                 },
             )
+
+            // Подтверждение загрузок (с предупреждением об APK/исполняемых файлах и обходе прокси)
+            DownloadConfirmDialog(
+                request = state.pendingDownload,
+                onConfirm = {
+                    val req = state.pendingDownload
+                    viewModel.dismissPendingDownload()
+                    if (req != null) {
+                        downloadJustStartedPulse = true
+                        val rootLoc = IntArray(2)
+                        view.getLocationOnScreen(rootLoc)
+                        val origin = if (req.hasTapOrigin) {
+                            Offset(
+                                x = req.originScreenX - rootLoc[0],
+                                y = req.originScreenY - rootLoc[1],
+                            )
+                        } else {
+                            Offset.Zero
+                        }
+                        if (state.settings.animationsEnabled && state.settings.particleAnimationsEnabled) {
+                            downloadOrbEvent = DownloadOrbFlyEvent(
+                                originInRoot = origin,
+                                targetInRoot = menuButtonCenterInRoot,
+                            )
+                        }
+                        webViewPool.enqueueApprovedDownload(context, req)
+                    }
+                },
+                onDismiss = viewModel::dismissPendingDownload,
+            )
+
+            // Подтверждение разрешений сайтов (камера, микрофон, геопозиция)
+            SitePermissionConfirmDialog(
+                request = state.pendingPermission,
+                onAllow = {
+                    val req = viewModel.consumePendingSitePermission(allow = true)
+                    if (req != null) {
+                        webViewPool.respondSitePermission(req.id, allow = true)
+                    }
+                },
+                onDeny = {
+                    val req = viewModel.consumePendingSitePermission(allow = false)
+                    if (req != null) {
+                        webViewPool.respondSitePermission(req.id, allow = false)
+                    }
+                },
+            )
+
+            // Подтверждение перехода во внешнее приложение (mailto, tel, sms, geo, tg)
+            ExternalIntentConfirmDialog(
+                request = state.pendingExternalIntent,
+                onConfirm = {
+                    val req = state.pendingExternalIntent
+                    viewModel.dismissPendingExternalIntent()
+                    if (req != null) {
+                        val intent = BrowserSecurity.buildSafeExternalIntent(Uri.parse(req.uriString))
+                        if (intent != null) {
+                            try {
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                },
+                onDismiss = viewModel::dismissPendingExternalIntent,
+            )
+
+            // Native offline QR code generator dialog
+            QrCodeShareDialog(
+                url = qrDialogUrl,
+                onOpenNearbyShare = { tab ->
+                    val target = qrDialogUrl.orEmpty()
+                    qrDialogUrl = null
+                    if (target.isNotBlank()) {
+                        nearbyShareUrl = target
+                        nearbyShareInitialTab = tab
+                        nearbyShareVisible = true
+                    }
+                },
+                onDismiss = { qrDialogUrl = null },
+            )
+
+            // Real Bluetooth RFCOMM + NFC HCE Type 4 Tag sharing & receive dialog
+            NearbyShareSheetDialog(
+                visible = nearbyShareVisible,
+                urlToSend = nearbyShareUrl,
+                initialTab = nearbyShareInitialTab,
+                httpsOnly = state.settings.httpsOnlyMode,
+                onUrlReceived = { url, via ->
+                    nearbyShareVisible = false
+                    receivedNearbyUrl = url to via
+                },
+                onDismiss = { nearbyShareVisible = false },
+            )
+
+            // Explicit confirmation before opening any link received via NFC / Bluetooth
+            ReceivedNearbyUrlDialog(
+                url = receivedNearbyUrl?.first,
+                viaChannel = receivedNearbyUrl?.second.orEmpty(),
+                onOpen = { rawUrl ->
+                    receivedNearbyUrl = null
+                    val safeUrl = BrowserSecurity.sanitizeAndUpgradeUrl(
+                        rawUrl,
+                        httpsOnly = state.settings.httpsOnlyMode,
+                    )
+                    if (safeUrl != null) {
+                        viewModel.openExternalUrl(safeUrl)
+                    }
+                },
+                onDismiss = { receivedNearbyUrl = null },
+            )
+
+            // Sync groups dialog (folders + device-tagged history synced via Firestore)
+            GroupsSyncDialog(
+                visible = groupsDialogVisible,
+                authState = syncAuthState,
+                repository = groupSyncRepo,
+                activeGroupId = activeGroupId,
+                currentTabTitle = activeTab.title,
+                currentTabUrl = activeTab.url.takeIf { !activeTab.isHome }.orEmpty(),
+                autoSyncHistory = autoSyncHistory,
+                onAutoSyncHistoryChange = { enabled ->
+                    autoSyncHistory = enabled
+                    syncPrefs.edit().putBoolean("auto_sync_history", enabled).apply()
+                },
+                onSelectActiveGroup = { groupId ->
+                    activeGroupId = groupId
+                    lastSyncedUrl = null
+                    syncPrefs.edit().putString("active_group_id", groupId).apply()
+                },
+                onAuthStateChanged = { nextState ->
+                    syncAuthState = nextState
+                    if (nextState is SyncAuthState.SignedOut) {
+                        activeGroupId = null
+                        lastSyncedUrl = null
+                        syncPrefs.edit().remove("active_group_id").apply()
+                    }
+                },
+                onOpenUrl = { rawUrl ->
+                    val safeUrl = BrowserSecurity.sanitizeAndUpgradeUrl(
+                        rawUrl,
+                        httpsOnly = state.settings.httpsOnlyMode,
+                    )
+                    if (safeUrl != null) {
+                        groupsDialogVisible = false
+                        viewModel.openExternalUrl(safeUrl)
+                    }
+                },
+                onDismiss = { groupsDialogVisible = false },
+            )
         },
     )
+
+    // Fullscreen HTML5 video container covering all browser chrome and overlays
+    val videoView = customVideoView
+    if (videoView != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center,
+        ) {
+            AndroidView(
+                factory = {
+                    (videoView.parent as? ViewGroup)?.removeView(videoView)
+                    videoView
+                },
+                update = { hosted ->
+                    hosted.layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 

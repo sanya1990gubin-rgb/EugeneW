@@ -4,6 +4,11 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.ValueCallback
 import com.example.core.model.BrowserSettings
+import com.example.core.model.PendingDownloadRequest
+import com.example.core.model.PendingExternalIntentRequest
+import com.example.core.model.RedirectChainAlert
+import com.example.core.model.SitePermissionRequest
+import com.example.core.model.SiteSecurityPolicy
 
 /**
  * Запрос выбора файлов от веб-страницы (`<input type="file">`).
@@ -28,6 +33,11 @@ interface BrowserEngineCallbacks {
     fun onTitleChanged(tabId: String, title: String)
     fun onHistoryStateChanged(tabId: String, canGoBack: Boolean, canGoForward: Boolean)
     fun onPageError(tabId: String, message: String)
+    fun onSslStatusChanged(tabId: String, isSecure: Boolean, sslErrorOccurred: Boolean) {}
+    fun onRedirectChainDetected(tabId: String, alert: RedirectChainAlert) {}
+    fun onSitePermissionRequest(request: SitePermissionRequest) {}
+    fun onDownloadRequested(request: PendingDownloadRequest) {}
+    fun onExternalIntentRequested(request: PendingExternalIntentRequest) {}
     fun onVisitCommitted(url: String, title: String)
     fun onFaviconReceived(tabId: String, icon: Bitmap) {}
     fun onDownloadStarted(
@@ -48,6 +58,10 @@ sealed interface EngineCommand {
     data class Stop(val tabId: String, val nonce: Long = System.nanoTime()) : EngineCommand
     data class SetDesktopMode(val tabId: String, val enabled: Boolean, val nonce: Long = System.nanoTime()) : EngineCommand
     data class ApplySettings(val settings: BrowserSettings, val nonce: Long = System.nanoTime()) : EngineCommand
-    data class ClearSiteData(val nonce: Long = System.nanoTime()) : EngineCommand
+    data class UpdateSitePolicies(
+        val policies: Map<String, SiteSecurityPolicy>,
+        val nonce: Long = System.nanoTime(),
+    ) : EngineCommand
+    data class ClearSiteData(val includeHistory: Boolean = false, val nonce: Long = System.nanoTime()) : EngineCommand
     data class DestroyTab(val tabId: String, val nonce: Long = System.nanoTime()) : EngineCommand
 }

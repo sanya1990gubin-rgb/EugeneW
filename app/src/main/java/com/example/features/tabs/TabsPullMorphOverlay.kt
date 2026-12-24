@@ -2,8 +2,11 @@ package com.example.features.tabs
 
 import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,15 +40,18 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -79,6 +85,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
+import kotlin.math.roundToInt
 
 /**
  * Прямоугольник папок-вкладок (работает и для недавних вкладок, и для закреплённых),
@@ -96,6 +103,10 @@ fun TabsPullMorphOverlay(
     hapticsEnabled: Boolean = true,
     openingTabId: String? = null,
     openingProgress: Float = 0f,
+    isQuickScrubbing: Boolean = false,
+    quickScrubStartPage: Int = 0,
+    quickScrubDeltaX: Float = 0f,
+    onQuickScrubPageChanged: (Int) -> Unit = {},
     onDragDelta: (Float) -> Unit,
     onDragEnd: (velocityY: Float) -> Unit,
     onSelectTab: (String) -> Unit,
@@ -126,14 +137,50 @@ fun TabsPullMorphOverlay(
     var isDotScrubbing by remember { mutableStateOf(false) }
 
     val totalPages = if (isPinnedMode) tabs.size else tabs.size + 1
+    val safeMaxPage = (totalPages - 1).coerceAtLeast(0)
     val activeIndex = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
     val pagerState = rememberPagerState(
-        initialPage = activeIndex.coerceIn(0, (totalPages - 1).coerceAtLeast(0)),
+        initialPage = activeIndex.coerceIn(0, safeMaxPage),
         pageCount = { totalPages.coerceAtLeast(1) },
     )
 
-    LaunchedEffect(pagerState, hapticsEnabled, isDotScrubbing) {
-        if (!isDotScrubbing) {
+    val currentOnQuickScrubPageChanged by rememberUpdatedState(onQuickScrubPageChanged)
+    val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
+    var activeScrubPage by remember { mutableIntStateOf(activeIndex.coerceIn(0, safeMaxPage)) }
+    val scrubStepPx = with(density) { 44.dp.toPx() }
+
+    LaunchedEffect(isQuickScrubbing, quickScrubStartPage, safeMaxPage) {
+        if (isQuickScrubbing) {
+            val start = quickScrubStartPage.coerceIn(0, safeMaxPage)
+            activeScrubPage = start
+            currentOnQuickScrubPageChanged(start)
+            pagerState.scrollToPage(start, 0f)
+        }
+    }
+
+    LaunchedEffect(isQuickScrubbing, quickScrubStartPage, quickScrubDeltaX, totalPages) {
+        if (!isQuickScrubbing) return@LaunchedEffect
+        if (totalPages <= 1) {
+            activeScrubPage = 0
+            currentOnQuickScrubPageChanged(0)
+            return@LaunchedEffect
+        }
+        val clamped = (quickScrubStartPage + quickScrubDeltaX / scrubStepPx)
+            .coerceIn(0f, safeMaxPage.toFloat())
+        val page = clamped.roundToInt().coerceIn(0, safeMaxPage)
+        val offsetFraction = (clamped - page).coerceIn(-0.5f, 0.5f)
+        pagerState.scrollToPage(page = page, pageOffsetFraction = offsetFraction)
+        if (page != activeScrubPage) {
+            activeScrubPage = page
+            currentOnQuickScrubPageChanged(page)
+            if (currentHapticsEnabled) {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            }
+        }
+    }
+
+    LaunchedEffect(pagerState, hapticsEnabled, isDotScrubbing, isQuickScrubbing) {
+        if (!isDotScrubbing && !isQuickScrubbing) {
             snapshotFlow { pagerState.currentPage }
                 .distinctUntilChanged()
                 .drop(1)
@@ -269,11 +316,11 @@ fun TabsPullMorphOverlay(
                             contentPadding = PaddingValues(horizontal = horizontalPeek),
                             pageSpacing = if (immersiveCardsEnabled) (-12).dp else 10.dp,
                             beyondViewportPageCount = 1,
-                            userScrollEnabled = openingTabId == null && !isDotScrubbing,
+                            userScrollEnabled = openingTabId == null && !isDotScrubbing && !isQuickScrubbing,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp)
+                                .padding(vertical = 8.dp)
                                 .graphicsLayer {
                                     compositingStrategy = CompositingStrategy.Offscreen
                                 }
@@ -326,6 +373,7 @@ fun TabsPullMorphOverlay(
                                         tab = tab,
                                         favicon = favicons[tab.id],
                                         isSelected = tab.id == activeTabId,
+                                        isQuickScrubHighlighted = isQuickScrubbing && page == activeScrubPage,
                                         absOffset = absOffset,
                                         blurEnabled = cardBlurEnabled,
                                         sideBlurEffect = sideCardBlurEffect,
@@ -347,6 +395,7 @@ fun TabsPullMorphOverlay(
                                     )
                                 } else {
                                     NewTabFolderCard(
+                                        isQuickScrubHighlighted = isQuickScrubbing && page == activeScrubPage,
                                         absOffset = absOffset,
                                         blurEnabled = cardBlurEnabled,
                                         sideBlurEffect = sideCardBlurEffect,
@@ -363,6 +412,8 @@ fun TabsPullMorphOverlay(
                             totalPages = totalPages,
                             pagerState = pagerState,
                             hapticsEnabled = hapticsEnabled,
+                            forceScrubVisual = isQuickScrubbing,
+                            forcedActivePage = activeScrubPage,
                             onScrubActiveChange = { active -> isDotScrubbing = active },
                             onTapPage = { targetPage ->
                                 scope.launch { pagerState.animateScrollToPage(targetPage) }
@@ -483,6 +534,7 @@ private fun TabWindowFolderCard(
     tab: BrowserTab,
     favicon: Bitmap?,
     isSelected: Boolean,
+    isQuickScrubHighlighted: Boolean,
     absOffset: Float,
     blurEnabled: Boolean,
     sideBlurEffect: RenderEffect?,
@@ -495,6 +547,17 @@ private fun TabWindowFolderCard(
     val cardInteraction = remember { MutableInteractionSource() }
     val blurAmount = absOffset.coerceIn(0f, 1f)
     val focusT = 1f - blurAmount
+    val cardShape = RoundedCornerShape(20.dp)
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (isQuickScrubHighlighted) 1f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "tab_card_scrub_glow",
+    )
+    val scrubScale by animateFloatAsState(
+        targetValue = if (isQuickScrubHighlighted) 1.04f else 1f,
+        animationSpec = EwMotion.TactilePressSpring,
+        label = "tab_card_scrub_scale",
+    )
 
     // Непрозрачная карточка: по центру чёткая, по бокам — блюр (обычный режим) или спокойный серый (слабые устройства)
     val centerBg = MaterialTheme.colorScheme.surfaceContainerLowest
@@ -527,9 +590,34 @@ private fun TabWindowFolderCard(
         modifier = modifier
             .fillMaxWidth()
             .fillMaxHeight()
+            .graphicsLayer {
+                scaleX = scrubScale
+                scaleY = scrubScale
+            }
+            .then(
+                if (glowAlpha > 0.02f) {
+                    Modifier.shadow(
+                        elevation = (14f * glowAlpha).dp,
+                        shape = cardShape,
+                        ambientColor = Color.White,
+                        spotColor = Color.White,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .ewPressScale(cardInteraction, pressedScale = 0.95f)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(cardShape)
             .background(folderBg)
+            .then(
+                if (glowAlpha > 0.02f) {
+                    Modifier
+                        .border(4.5.dp, Color.White.copy(alpha = 0.28f * glowAlpha), cardShape)
+                        .border(2.5.dp, Color.White.copy(alpha = glowAlpha), cardShape)
+                } else {
+                    Modifier
+                },
+            )
             .clickable(
                 interactionSource = cardInteraction,
                 indication = null,
@@ -768,6 +856,7 @@ private fun TabCloseBadge() {
 
 @Composable
 private fun NewTabFolderCard(
+    isQuickScrubHighlighted: Boolean,
     absOffset: Float,
     blurEnabled: Boolean,
     sideBlurEffect: RenderEffect?,
@@ -777,6 +866,17 @@ private fun NewTabFolderCard(
     val interactionSource = remember { MutableInteractionSource() }
     val blurAmount = absOffset.coerceIn(0f, 1f)
     val focusT = 1f - blurAmount
+    val cardShape = RoundedCornerShape(20.dp)
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (isQuickScrubHighlighted) 1f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "new_tab_card_scrub_glow",
+    )
+    val scrubScale by animateFloatAsState(
+        targetValue = if (isQuickScrubHighlighted) 1.04f else 1f,
+        animationSpec = EwMotion.TactilePressSpring,
+        label = "new_tab_card_scrub_scale",
+    )
     val centerBg = MaterialTheme.colorScheme.surfaceContainerLowest
     val sideBg = if (blurEnabled) {
         MaterialTheme.colorScheme.surfaceContainerLow
@@ -794,10 +894,35 @@ private fun NewTabFolderCard(
         modifier = modifier
             .fillMaxWidth()
             .fillMaxHeight()
+            .graphicsLayer {
+                scaleX = scrubScale
+                scaleY = scrubScale
+            }
+            .then(
+                if (glowAlpha > 0.02f) {
+                    Modifier.shadow(
+                        elevation = (14f * glowAlpha).dp,
+                        shape = cardShape,
+                        ambientColor = Color.White,
+                        spotColor = Color.White,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .minimumInteractiveComponentSize()
             .ewPressScale(interactionSource, pressedScale = 0.95f)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(cardShape)
             .background(cardBg)
+            .then(
+                if (glowAlpha > 0.02f) {
+                    Modifier
+                        .border(4.5.dp, Color.White.copy(alpha = 0.28f * glowAlpha), cardShape)
+                        .border(2.5.dp, Color.White.copy(alpha = glowAlpha), cardShape)
+                } else {
+                    Modifier
+                },
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

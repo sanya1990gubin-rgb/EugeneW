@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -107,6 +106,22 @@ import com.example.core.motion.EwMotion
 import com.example.core.motion.ewPressScale
 import com.example.core.permissions.BrowserPermissionType
 import com.example.core.permissions.BrowserPermissionsHelper
+import com.example.core.security.BiometricLockHelper
+import com.example.core.security.OrbotStatus
+import com.example.core.security.PrivacyPolicyDialog
+import com.example.core.security.ProxyAndDiagnostics
+import com.example.core.model.ProxyMode
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Policy
+import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.theme.EwShapes
 
 private enum class SettingsFolder {
@@ -137,8 +152,6 @@ fun SettingsPanelContent(
     onOpenExternalUrl: (String) -> Unit = {},
     permissionStatuses: Map<BrowserPermissionType, Boolean> = emptyMap(),
     onRequestPermission: (BrowserPermissionType) -> Unit = {},
-    isFaceTrackingActive: Boolean = false,
-    onRequestCameraForFaceDepth: () -> Unit = {},
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     showDragPill: Boolean = false,
@@ -153,6 +166,11 @@ fun SettingsPanelContent(
     val context = LocalContext.current
     val clearedMsg = stringResource(R.string.site_data_cleared)
     var selectedFolder by remember { mutableStateOf<SettingsFolder?>(null) }
+    var showPrivacyPolicy by remember { mutableStateOf(false) }
+    var orbotStatus by remember { mutableStateOf<OrbotStatus?>(null) }
+    var proxyInput by remember(settings.customProxyAddress) { mutableStateOf(settings.customProxyAddress) }
+    val webViewInfo = remember(context) { ProxyAndDiagnostics.getWebViewVersionInfo(context) }
+    val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
     val currentProgressProvider by rememberUpdatedState(sheetProgressProvider)
@@ -574,34 +592,6 @@ fun SettingsPanelContent(
                                     onUpdateSettings { it.copy(gyroLogoPerspectiveEnabled = enabled) }
                                 },
                             )
-                            val hasCameraPerm = permissionStatuses[BrowserPermissionType.CAMERA] == true
-                            val faceDepthDesc = when {
-                                settings.faceDepthParallaxEnabled && isFaceTrackingActive ->
-                                    stringResource(R.string.settings_face_depth_active)
-                                !hasCameraPerm ->
-                                    stringResource(R.string.settings_face_depth_perm_hint)
-                                else ->
-                                    stringResource(R.string.settings_face_depth_desc)
-                            }
-                            SettingToggleRow(
-                                icon = Icons.Rounded.CenterFocusStrong,
-                                title = stringResource(R.string.settings_face_depth),
-                                description = faceDepthDesc,
-                                checked = settings.faceDepthParallaxEnabled && hasCameraPerm,
-                                hapticsEnabled = settings.hapticsEnabled,
-                                testTag = "toggle_face_depth",
-                                onCheckedChange = { enabled ->
-                                    if (enabled) {
-                                        if (hasCameraPerm) {
-                                            onUpdateSettings { it.copy(faceDepthParallaxEnabled = true) }
-                                        } else {
-                                            onRequestCameraForFaceDepth()
-                                        }
-                                    } else {
-                                        onUpdateSettings { it.copy(faceDepthParallaxEnabled = false) }
-                                    }
-                                },
-                            )
                             SettingToggleRow(
                                 icon = Icons.Rounded.Speed,
                                 title = stringResource(R.string.settings_low_end_mode),
@@ -743,6 +733,221 @@ fun SettingsPanelContent(
                                     onUpdateSettings { it.copy(desktopByDefault = enabled) }
                                 },
                             )
+                            SettingsSectionLabel("Режимы для продвинутых")
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Shield,
+                                title = stringResource(R.string.settings_block_ads),
+                                description = stringResource(R.string.settings_block_ads_desc),
+                                checked = settings.blockAds,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_block_ads",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(blockAds = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Shield,
+                                title = stringResource(R.string.settings_block_trackers),
+                                description = stringResource(R.string.settings_block_trackers_desc),
+                                checked = settings.blockTrackers,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_block_trackers",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(blockTrackers = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.WarningAmber,
+                                title = stringResource(R.string.settings_redirect_guard),
+                                description = stringResource(R.string.settings_redirect_guard_desc),
+                                checked = settings.redirectChainGuardEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_redirect_guard",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(redirectChainGuardEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.DeleteSweep,
+                                title = stringResource(R.string.settings_clear_on_exit),
+                                description = stringResource(R.string.settings_clear_on_exit_desc),
+                                checked = settings.clearOnExit,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_clear_on_exit",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(clearOnExit = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Fingerprint,
+                                title = stringResource(R.string.settings_biometric_lock),
+                                description = if (BiometricLockHelper.canAuthenticate(context)) {
+                                    stringResource(R.string.settings_biometric_lock_desc)
+                                } else {
+                                    "На устройстве не настроены биометрия или пароль экрана"
+                                },
+                                checked = settings.biometricLockEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_biometric_lock",
+                                onCheckedChange = { enabled ->
+                                    if (!enabled || BiometricLockHelper.canAuthenticate(context)) {
+                                        onUpdateSettings { it.copy(biometricLockEnabled = enabled) }
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            "Сначала включите блокировку экрана или биометрию в настройках Android",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                },
+                            )
+
+                            // Статус System WebView
+                            Surface(
+                                shape = EwShapes.Card,
+                                color = if (webViewInfo.isOutdated) {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "System WebView: ${webViewInfo.versionName}",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (webViewInfo.isOutdated) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                    Text(
+                                        text = if (webViewInfo.isOutdated) {
+                                            "Версия устарела (< ${ProxyAndDiagnostics.MIN_RECOMMENDED_WEBVIEW_MAJOR}). Обновите Android System WebView в Google Play."
+                                        } else {
+                                            "Пакет: ${webViewInfo.packageName}"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (webViewInfo.isOutdated) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                }
+                            }
+
+                            // Прокси / Tor через Orbot с честными предупреждениями
+                            SettingsSectionLabel("Прокси / Orbot (экспериментально)")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val modeItems = listOf(
+                                    ProxyMode.OFF to "Выкл",
+                                    ProxyMode.ORBOT to "Orbot",
+                                    ProxyMode.CUSTOM to "Свой",
+                                )
+                                modeItems.forEach { (mode, label) ->
+                                    val selected = settings.proxyMode == mode
+                                    Surface(
+                                        shape = EwShapes.Pill,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .clickable {
+                                                tick()
+                                                onUpdateSettings { it.copy(proxyMode = mode) }
+                                            }
+                                            .testTag("proxy_mode_${mode.storageValue}"),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (settings.proxyMode == ProxyMode.CUSTOM) {
+                                OutlinedTextField(
+                                    value = proxyInput,
+                                    onValueChange = { proxyInput = it },
+                                    singleLine = true,
+                                    label = { Text("host:port (например 127.0.0.1:8080)") },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("custom_proxy_input"),
+                                )
+                                SettingsActionButton(
+                                    icon = Icons.Rounded.VpnKey,
+                                    label = "Применить адрес прокси",
+                                    isPrimary = false,
+                                    testTag = "apply_custom_proxy_button",
+                                    onClick = {
+                                        tick()
+                                        val normalized = ProxyAndDiagnostics.normalizeProxyAddress(proxyInput)
+                                        if (normalized != null) {
+                                            onUpdateSettings { it.copy(customProxyAddress = normalized) }
+                                            Toast.makeText(context, "Прокси сохранён: $normalized", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "Неверный формат host:port", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                )
+                            }
+                            if (settings.proxyMode != ProxyMode.OFF) {
+                                Surface(
+                                    shape = EwShapes.Card,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Ограничения WebView: режим прокси/Orbot не даёт анонимности уровня Tor Browser. Стандартный WebView может допускать утечки IP через WebRTC, а системный DownloadManager загружает файлы напрямую в обход прокси.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                                SettingsActionButton(
+                                    icon = Icons.Rounded.Security,
+                                    label = orbotStatus?.let {
+                                        when {
+                                            !it.installed -> "Orbot не установлен"
+                                            it.httpProxyReachable -> "Orbot активен (127.0.0.1:8118)"
+                                            else -> "Orbot установлен, но порт 8118 закрыт"
+                                        }
+                                    } ?: "Проверить статус Orbot",
+                                    isPrimary = false,
+                                    testTag = "check_orbot_status_button",
+                                    onClick = {
+                                        tick()
+                                        scope.launch {
+                                            orbotStatus = withContext(Dispatchers.IO) {
+                                                ProxyAndDiagnostics.checkOrbotStatus(context)
+                                            }
+                                        }
+                                    },
+                                )
+                            }
                             SettingsActionButton(
                                 icon = Icons.Rounded.CleaningServices,
                                 label = stringResource(R.string.clear_site_data),
@@ -820,6 +1025,27 @@ fun SettingsPanelContent(
                                     onOpenExternalUrl(url)
                                 },
                             )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.SystemUpdate,
+                                title = stringResource(R.string.settings_auto_check_updates),
+                                description = stringResource(R.string.settings_auto_check_updates_desc),
+                                checked = settings.autoCheckUpdatesOnLaunch,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_auto_check_updates",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(autoCheckUpdatesOnLaunch = enabled) }
+                                },
+                            )
+                            SettingsActionButton(
+                                icon = Icons.Rounded.Policy,
+                                label = stringResource(R.string.privacy_policy_title),
+                                isPrimary = false,
+                                testTag = "open_privacy_policy_button",
+                                onClick = {
+                                    tick()
+                                    showPrivacyPolicy = true
+                                },
+                            )
                             SettingsActionButton(
                                 icon = Icons.Rounded.OpenInNew,
                                 label = stringResource(R.string.updates_open_github),
@@ -847,6 +1073,11 @@ fun SettingsPanelContent(
             }
         }
     }
+
+    PrivacyPolicyDialog(
+        visible = showPrivacyPolicy,
+        onDismiss = { showPrivacyPolicy = false },
+    )
 }
 
 @Composable

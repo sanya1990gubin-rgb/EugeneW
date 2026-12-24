@@ -3,30 +3,55 @@ package com.example
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.model.ActiveSheet
 import com.example.core.model.LibrarySection
 import com.example.core.model.ThemeMode
+import com.example.core.security.BiometricLockHelper
+import com.example.core.security.BiometricLockOverlay
 import com.example.core.security.BrowserSecurity
+import com.example.core.security.ProxyAndDiagnostics
 import com.example.ui.theme.EugeneWTheme
 import com.example.widget.SearchBarWidgetProvider
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val viewModel: BrowserViewModel by viewModels {
         val app = application as EugeneWApplication
         BrowserViewModel.Factory(app.repository, app.preferences)
     }
 
+    private var isAppLocked by mutableStateOf(false)
+    private var lockErrorMessage by mutableStateOf<String?>(null)
+    private var leftForeground = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val app = application as EugeneWApplication
+        val initialSettings = app.preferences.settings.value
+
+        // Apply FLAG_SECURE synchronously BEFORE setContent so no cold-start frame leaks
+        applyScreenShield(initialSettings.privacyScreenShield)
+
+        // Apply ProxyController configuration before WebView creates network traffic
+        ProxyAndDiagnostics.applyProxyConfiguration(
+            mode = initialSettings.proxyMode,
+            customProxyAddress = initialSettings.customProxyAddress,
+        )
+
+        if (initialSettings.biometricLockEnabled && BiometricLockHelper.canAuthenticate(this)) {
+            isAppLocked = true
+        }
+
         enableEdgeToEdge()
 
         if (savedInstanceState == null) {
@@ -42,17 +67,42 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(state.settings.privacyScreenShield) {
-                if (state.settings.privacyScreenShield) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                }
+                applyScreenShield(state.settings.privacyScreenShield)
+            }
+
+            LaunchedEffect(state.settings.proxyMode, state.settings.customProxyAddress) {
+                ProxyAndDiagnostics.applyProxyConfiguration(
+                    mode = state.settings.proxyMode,
+                    customProxyAddress = state.settings.customProxyAddress,
+                )
             }
 
             EugeneWTheme(darkTheme = darkTheme) {
-                BrowserApp(viewModel = viewModel)
+                if (isAppLocked) {
+                    BiometricLockOverlay(
+                        errorMessage = lockErrorMessage,
+                        onUnlockClick = { promptBiometricUnlock() },
+                    )
+                } else {
+                    BrowserApp(viewModel = viewModel)
+                }
             }
         }
+
+        if (isAppLocked) {
+            window.decorView.post { promptBiometricUnlock() }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val settings = viewModel.uiState.value.settings
+        if (leftForeground && settings.biometricLockEnabled && BiometricLockHelper.canAuthenticate(this)) {
+            isAppLocked = true
+            lockErrorMessage = null
+            window.decorView.post { promptBiometricUnlock() }
+        }
+        leftForeground = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -63,7 +113,39 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        viewModel.persistSession()
+        leftForeground = true
+        if (isFinishing && viewModel.uiState.value.settings.clearOnExit) {
+            try {
+                android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                android.webkit.CookieManager.getInstance().flush()
+                android.webkit.WebStorage.getInstance().deleteAllData()
+            } catch (_: Exception) {
+            }
+            viewModel.performClearOnExit()
+        } else {
+            viewModel.persistSession()
+        }
+    }
+
+    private fun applyScreenShield(enabled: Boolean) {
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun promptBiometricUnlock() {
+        BiometricLockHelper.showPrompt(
+            activity = this,
+            onSuccess = {
+                lockErrorMessage = null
+                isAppLocked = false
+            },
+            onError = { err ->
+                lockErrorMessage = err
+            },
+        )
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

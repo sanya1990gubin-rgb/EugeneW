@@ -12,7 +12,13 @@ import com.example.core.model.BrowserSettings
 import com.example.core.model.BrowserTab
 import com.example.core.model.BrowserUiState
 import com.example.core.model.LibrarySection
+import com.example.core.model.PendingDownloadRequest
+import com.example.core.model.PendingExternalIntentRequest
+import com.example.core.model.RedirectChainAlert
 import com.example.core.model.SearchEngine
+import com.example.core.model.SitePermissionRequest
+import com.example.core.model.SitePermissionType
+import com.example.core.model.SiteSecurityPolicy
 import com.example.core.model.ThemeMode
 import com.example.core.model.TranslateLanguage
 import com.example.core.model.TutorialStep
@@ -43,6 +49,7 @@ class BrowserViewModel(
             themeMode = preferences.themeMode.value,
             searchEngine = preferences.searchEngine.value,
             settings = preferences.settings.value,
+            sitePolicies = preferences.sitePolicies.value,
             tutorialStep = if (!preferences.tutorialCompleted.value) TutorialStep.WELCOME else null,
             permissionsPromptPending = preferences.tutorialCompleted.value && !preferences.permissionsPromptShown.value,
             defaultBrowserPromptPending = preferences.defaultBrowserPromptPending.value,
@@ -85,6 +92,11 @@ class BrowserViewModel(
         viewModelScope.launch {
             preferences.settings.collect { settings ->
                 _uiState.update { it.copy(settings = settings) }
+            }
+        }
+        viewModelScope.launch {
+            preferences.sitePolicies.collect { policies ->
+                _uiState.update { it.copy(sitePolicies = policies) }
             }
         }
     }
@@ -186,8 +198,62 @@ class BrowserViewModel(
         submitSearch(rawInput = safeUrl, openInNewTab = !_uiState.value.activeTab.isHome)
     }
 
-    fun clearSiteData() {
-        _pendingCommand.value = EngineCommand.ClearSiteData()
+    fun clearSiteData(includeHistory: Boolean = false) {
+        _pendingCommand.value = EngineCommand.ClearSiteData(includeHistory = includeHistory)
+        if (includeHistory) {
+            viewModelScope.launch { repository.clearHistory() }
+        }
+    }
+
+    fun performClearOnExit() {
+        clearSiteData(includeHistory = true)
+        preferences.clearSavedTabs()
+        viewModelScope.launch {
+            repository.clearHistory()
+        }
+    }
+
+    fun updateSitePolicy(domain: String, transform: (SiteSecurityPolicy) -> SiteSecurityPolicy) {
+        preferences.updateSitePolicy(domain, transform)
+        _pendingCommand.value = EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value)
+    }
+
+    fun resetSitePolicy(domain: String) {
+        preferences.resetSitePolicy(domain)
+        _pendingCommand.value = EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value)
+    }
+
+    fun clearSitePolicies() {
+        preferences.clearSitePolicies()
+        _pendingCommand.value = EngineCommand.UpdateSitePolicies(emptyMap())
+    }
+
+    fun dismissRedirectAlert(tabId: String) {
+        updateTab(tabId) { it.copy(redirectAlert = null) }
+    }
+
+    fun dismissPendingDownload() {
+        _uiState.update { it.copy(pendingDownload = null) }
+    }
+
+    fun dismissPendingExternalIntent() {
+        _uiState.update { it.copy(pendingExternalIntent = null) }
+    }
+
+    fun consumePendingSitePermission(allow: Boolean): SitePermissionRequest? {
+        val req = _uiState.value.pendingPermission ?: return null
+        _uiState.update { it.copy(pendingPermission = null) }
+        if (allow && !req.isRevokedDomain) {
+            preferences.updateSitePolicy(req.domain) { policy ->
+                policy.copy(
+                    allowCamera = policy.allowCamera || SitePermissionType.CAMERA in req.types,
+                    allowMic = policy.allowMic || SitePermissionType.MICROPHONE in req.types,
+                    allowLocation = policy.allowLocation || SitePermissionType.LOCATION in req.types,
+                )
+            }
+            _pendingCommand.value = EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value)
+        }
+        return req
     }
 
     fun createNewTab() {
@@ -529,7 +595,8 @@ class BrowserViewModel(
                 url = url,
                 isLoading = true,
                 progress = 0.08f,
-                isSecure = url.startsWith("https://"),
+                isSecure = false,
+                sslErrorOccurred = false,
                 errorMessage = null,
             )
         }
@@ -543,10 +610,36 @@ class BrowserViewModel(
                 title = title.ifBlank { it.title },
                 isLoading = false,
                 progress = 1f,
-                isSecure = url.startsWith("https://"),
             )
         }
         persistSession()
+    }
+
+    override fun onSslStatusChanged(tabId: String, isSecure: Boolean, sslErrorOccurred: Boolean) {
+        updateTab(tabId) {
+            it.copy(
+                isSecure = isSecure,
+                sslErrorOccurred = sslErrorOccurred,
+            )
+        }
+    }
+
+    override fun onRedirectChainDetected(tabId: String, alert: RedirectChainAlert) {
+        preferences.revokePermissionsForDomains(alert.chainDomains)
+        _pendingCommand.value = EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value)
+        updateTab(tabId) { it.copy(redirectAlert = alert) }
+    }
+
+    override fun onSitePermissionRequest(request: SitePermissionRequest) {
+        _uiState.update { it.copy(pendingPermission = request) }
+    }
+
+    override fun onDownloadRequested(request: PendingDownloadRequest) {
+        _uiState.update { it.copy(pendingDownload = request) }
+    }
+
+    override fun onExternalIntentRequested(request: PendingExternalIntentRequest) {
+        _uiState.update { it.copy(pendingExternalIntent = request) }
     }
 
     override fun onProgressChanged(tabId: String, progress: Int) {

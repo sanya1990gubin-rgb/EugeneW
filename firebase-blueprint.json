@@ -1,0 +1,78 @@
+{
+  "entities": {
+    "SyncGroup": {
+      "title": "SyncGroup",
+      "description": "Shared browser group syncing folders/bookmarks and device-tagged search history across member devices.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "joinCode": { "type": "string", "minLength": 6, "maxLength": 12 },
+        "ownerId": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" }, "maxItems": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "joinCode", "ownerId", "memberUids", "createdAt", "updatedAt"]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Secret join-code lookup document mapping an 8-character random code to a groupId.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "groupName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "groupName", "ownerId", "createdAt"]
+    },
+    "SyncedFolderItem": {
+      "title": "SyncedFolderItem",
+      "description": "Bookmark/link saved in a shared group folder.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "folderName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "url": { "type": "string", "minLength": 8, "maxLength": 2048 },
+        "addedByUid": { "type": "string" },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "folderName", "title", "url", "addedByUid", "deviceName", "createdAt", "updatedAt"]
+    },
+    "SyncedHistoryEntry": {
+      "title": "SyncedHistoryEntry",
+      "description": "Shared group search/visit history entry tagged with the originating device name.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "url": { "type": "string", "minLength": 8, "maxLength": 2048 },
+        "authorUid": { "type": "string" },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "title", "url", "authorUid", "deviceName", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/SyncGroup" },
+      "description": "Shared sync groups visible only to members listed in memberUids."
+    },
+    "/groupInvites/{joinCode}": {
+      "schema": { "$ref": "#/entities/GroupInvite" },
+      "description": "Point-lookup invite codes (list denied) for joining a group by secret code."
+    },
+    "/groups/{groupId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/SyncedFolderItem" },
+      "description": "Synced folder/bookmark items scoped to group members."
+    },
+    "/groups/{groupId}/history/{entryId}": {
+      "schema": { "$ref": "#/entities/SyncedHistoryEntry" },
+      "description": "Synced history entries with deviceName scoped to group members."
+    }
+  }
+}

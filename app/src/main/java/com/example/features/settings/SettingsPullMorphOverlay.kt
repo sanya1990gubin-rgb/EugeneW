@@ -50,8 +50,6 @@ fun SettingsPullMorphOverlay(
     onOpenExternalUrl: (String) -> Unit = {},
     permissionStatuses: Map<BrowserPermissionType, Boolean> = emptyMap(),
     onRequestPermission: (BrowserPermissionType) -> Unit = {},
-    isFaceTrackingActive: Boolean = false,
-    onRequestCameraForFaceDepth: () -> Unit = {},
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -153,8 +151,6 @@ fun SettingsPullMorphOverlay(
                 onOpenExternalUrl = onOpenExternalUrl,
                 permissionStatuses = permissionStatuses,
                 onRequestPermission = onRequestPermission,
-                isFaceTrackingActive = isFaceTrackingActive,
-                onRequestCameraForFaceDepth = onRequestCameraForFaceDepth,
                 onDismiss = onDismiss,
                 modifier = Modifier
                     .fillMaxSize()

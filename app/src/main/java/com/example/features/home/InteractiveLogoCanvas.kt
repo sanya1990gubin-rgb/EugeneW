@@ -62,7 +62,6 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.blur.NaturalBlurDefaults
 import com.example.core.motion.EwMotion
-import com.example.core.sensors.LocalDepthParallax
 import com.example.core.sensors.rememberDeviceTiltState
 import kotlinx.coroutines.launch
 
@@ -84,7 +83,6 @@ fun InteractiveLogoCanvas(
     val scope = rememberCoroutineScope()
     val isDark = NaturalBlurDefaults.isSurfaceDark()
     val tiltState = rememberDeviceTiltState(enabled = gyroPerspectiveEnabled && animationsEnabled)
-    val depthParallax = LocalDepthParallax.current
 
     val entranceProgress = remember { Animatable(if (animationsEnabled) 0f else 1f) }
     val squashX = remember { Animatable(1f) }
@@ -234,7 +232,7 @@ fun InteractiveLogoCanvas(
         contentAlignment = Alignment.Center,
     ) {
         if (showBackgroundDots && animationsEnabled) {
-            val dotsParallaxMaxPx = with(density) { 18.dp.toPx() }
+            val gyroBgMaxPx = with(density) { 10.dp.toPx() }
             ConstellationNetworkBackground(
                 logoCollider = logoCollider,
                 onLogoImpact = {
@@ -254,13 +252,14 @@ fun InteractiveLogoCanvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val depthZoom = (depthParallax.depth - 0.5f) * 0.04f
-                        val hasDepth = depthParallax.offsetX != 0f || depthParallax.offsetY != 0f || depthParallax.isFaceDetected
-                        val baseZoom = if (hasDepth) 1.07f + depthZoom else 1f
-                        translationX = -depthParallax.offsetX * dotsParallaxMaxPx
-                        translationY = -depthParallax.offsetY * dotsParallaxMaxPx
-                        scaleX = baseZoom
-                        scaleY = baseZoom
+                        if (gyroPerspectiveEnabled) {
+                            val gx = (tiltState.rollDeg / 36f).coerceIn(-1f, 1f)
+                            val gy = (-tiltState.pitchDeg / 36f).coerceIn(-1f, 1f)
+                            translationX = gx * gyroBgMaxPx
+                            translationY = gy * gyroBgMaxPx
+                            scaleX = 1.05f
+                            scaleY = 1.05f
+                        }
                     },
             )
         }
@@ -456,44 +455,39 @@ fun InteractiveLogoCanvas(
                             val effectiveFloat = if (animationsEnabled) idleFloatPx * idleActiveWeight else 0f
                             val effectiveY = currentY + (if (animationsEnabled) hopY.value else 0f) + effectiveFloat
                             val entranceScale = if (animationsEnabled) 0.88f + 0.12f * entranceProgress.value else 1f
-                            val depthScaleBoost = if (animationsEnabled && depthParallax.isFaceDetected) {
-                                1f + (depthParallax.depth - 0.5f) * 0.08f
-                            } else {
-                                1f
-                            }
-                            val effScaleX = entranceScale * (if (animationsEnabled) dragScale * squashX.value else 1f) * depthScaleBoost
-                            val effScaleY = entranceScale * (if (animationsEnabled) dragScale * squashY.value else 1f) * depthScaleBoost
-                            val effRot = if (animationsEnabled) animatedTilt + spinAngle.value else 0f
+                            val effScaleX = entranceScale * (if (animationsEnabled) dragScale * squashX.value else 1f)
+                            val effScaleY = entranceScale * (if (animationsEnabled) dragScale * squashY.value else 1f)
+                            val gyroTwist = if (animationsEnabled && gyroPerspectiveEnabled) -tiltState.twistDeg * 0.28f else 0f
+                            val effRot = (if (animationsEnabled) animatedTilt + spinAngle.value else 0f) + gyroTwist
 
-                            // 3D-перспектива: гироскоп + отслеживание положения лица разворачивают лого «лицом» к пользователю
-                            val logoParallaxX = if (animationsEnabled) depthParallax.offsetX * 10.dp.toPx() else 0f
-                            val logoParallaxY = if (animationsEnabled) depthParallax.offsetY * 10.dp.toPx() else 0f
-                            val gyroXShift = if (animationsEnabled && gyroPerspectiveEnabled) -tiltState.rollDeg * 0.55f else 0f
-                            val gyroYShift = if (animationsEnabled && gyroPerspectiveEnabled) tiltState.pitchDeg * 0.55f else 0f
-                            val rotY = if (animationsEnabled) {
-                                (if (gyroPerspectiveEnabled) -tiltState.rollDeg * 0.85f else 0f) + depthParallax.offsetX * 14f
+                            // Точная 3D-перспектива по гироскопу (работает вертикально и под любыми углами)
+                            val gyroShiftMaxPx = with(density) { 12.dp.toPx() }
+                            val gyroXShift = if (animationsEnabled && gyroPerspectiveEnabled) {
+                                -(tiltState.rollDeg / 36f).coerceIn(-1f, 1f) * gyroShiftMaxPx
                             } else {
                                 0f
                             }
-                            val rotX = if (animationsEnabled) {
-                                (if (gyroPerspectiveEnabled) tiltState.pitchDeg * 0.85f else 0f) - depthParallax.offsetY * 12f
+                            val gyroYShift = if (animationsEnabled && gyroPerspectiveEnabled) {
+                                (tiltState.pitchDeg / 36f).coerceIn(-1f, 1f) * gyroShiftMaxPx
                             } else {
                                 0f
                             }
+                            val rotY = if (animationsEnabled && gyroPerspectiveEnabled) -tiltState.rollDeg * 0.92f else 0f
+                            val rotX = if (animationsEnabled && gyroPerspectiveEnabled) tiltState.pitchDeg * 0.92f else 0f
 
-                            cameraDistance = 14f * density.density
+                            cameraDistance = 12f * density.density
                             rotationX = rotX
                             rotationY = rotY
-                            translationX = currentX + logoParallaxX + gyroXShift
-                            translationY = effectiveY + logoParallaxY + gyroYShift
+                            translationX = currentX + gyroXShift
+                            translationY = effectiveY + gyroYShift
                             alpha = if (animationsEnabled) entranceProgress.value.coerceIn(0f, 1f) else 1f
                             scaleX = effScaleX
                             scaleY = effScaleY
                             rotationZ = effRot
 
                             // Синхронизируем физический коллайдер логотипа с точным положением на текущем кадре
-                            logoCollider.centerX = logoBaseCenterX + currentX + logoParallaxX + gyroXShift
-                            logoCollider.centerY = logoBaseCenterY + effectiveY + logoParallaxY + gyroYShift
+                            logoCollider.centerX = logoBaseCenterX + currentX + gyroXShift
+                            logoCollider.centerY = logoBaseCenterY + effectiveY + gyroYShift
                             logoCollider.halfWidth = logoBaseHalfW * effScaleX
                             logoCollider.halfHeight = logoBaseHalfH * effScaleY
                             logoCollider.rotationDeg = effRot
@@ -510,8 +504,17 @@ fun InteractiveLogoCanvas(
                     alpha = wordmarkAlpha * (if (animationsEnabled) entranceProgress.value else 1f),
                 ),
                 modifier = Modifier.graphicsLayer {
-                    val wordParallaxX = if (animationsEnabled) depthParallax.offsetX * 4.dp.toPx() else 0f
-                    val wordParallaxY = if (animationsEnabled) depthParallax.offsetY * 4.dp.toPx() else 0f
+                    val wordParallaxMaxPx = with(density) { 4.dp.toPx() }
+                    val wordParallaxX = if (animationsEnabled && gyroPerspectiveEnabled) {
+                        -(tiltState.rollDeg / 36f).coerceIn(-1f, 1f) * wordParallaxMaxPx
+                    } else {
+                        0f
+                    }
+                    val wordParallaxY = if (animationsEnabled && gyroPerspectiveEnabled) {
+                        (tiltState.pitchDeg / 36f).coerceIn(-1f, 1f) * wordParallaxMaxPx
+                    } else {
+                        0f
+                    }
                     translationX = wordParallaxX
                     translationY = wordmarkShiftY + wordParallaxY +
                         (if (animationsEnabled) (1f - entranceProgress.value) * 14f else 0f)

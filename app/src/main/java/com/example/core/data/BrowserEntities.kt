@@ -13,6 +13,7 @@ data class HistoryEntity(
     val url: String,
     val title: String,
     val visitedAt: Long = System.currentTimeMillis(),
+    val deviceName: String = "",
 )
 
 @Entity(

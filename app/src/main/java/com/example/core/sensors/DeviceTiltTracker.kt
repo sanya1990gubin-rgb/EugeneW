@@ -21,19 +21,32 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.atan2
-import kotlin.math.hypot
+import kotlin.math.exp
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 @Immutable
 data class DeviceTiltState(
     val pitchDeg: Float = 0f,
     val rollDeg: Float = 0f,
+    val twistDeg: Float = 0f,
 )
 
+private const val RAD_TO_DEG = (180.0 / PI).toFloat()
+
 /**
- * Отслеживает наклон телефона через гироскоп / вектор вращения.
- * При запуске (или включении) фиксирует стартовое положение устройства и
- * отдаёт плавный относительный угол, чтобы логотип мог поворачиваться «лицом» к пользователю.
+ * Высокоточный 3D-трекер наклона устройства без gimbal lock (в том числе при вертикальном
+ * положении ~60–95° и диагональных углах, оптимально для Poco F6 / HyperOS 120 Гц):
+ *
+ * 1. Приоритет отдаётся TYPE_GAME_ROTATION_VECTOR (аппаратный гироскоп + акселерометр без
+ *    магнитного дрейфа в помещениях), затем TYPE_ROTATION_VECTOR, TYPE_GRAVITY и TYPE_ACCELEROMETER.
+ * 2. Вместо углов Эйлера (getOrientation), которые «ломаются» при вертикальном удержании,
+ *    вычисляется точная относительная матрица R_rel = R0^T * R_cur и логарифмическое
+ *    отображение Родрига (ось-угол) непосредственно в координатах экрана.
+ * 3. Сглаживание нормировано по реальному времени dt (event.timestamp), поэтому отклик
+ *    одинаково плавный на 60 Гц, 100 Гц и 200 Гц IMU.
  */
 @Composable
 fun rememberDeviceTiltState(enabled: Boolean): DeviceTiltState {
@@ -49,62 +62,88 @@ fun rememberDeviceTiltState(enabled: Boolean): DeviceTiltState {
 
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val displayManager = context.getSystemService(DisplayManager::class.java)
-        val rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-        val accelSensor = if (rotationSensor == null) {
-            sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val gravitySensor = if (rotationSensor == null) {
+            sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+                ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         } else {
             null
         }
-        val activeSensor = rotationSensor ?: accelSensor
+        val activeSensor = rotationSensor ?: gravitySensor
         if (sensorManager == null || activeSensor == null) {
             return@DisposableEffect onDispose { }
         }
 
         var hasBaseline = false
-        var basePitch = 0f
-        var baseRoll = 0f
+        var baselineSamples = 0
+        val baseMatrix = FloatArray(9)
+        var baseGx = 0f
+        var baseGy = 0f
+        var baseGz = 1f
+
         var smoothPitch = 0f
         var smoothRoll = 0f
+        var smoothTwist = 0f
+        var lastTimestampNanos = 0L
+        var lastRotation = -1
         var registered = false
 
         val rotMatrix = FloatArray(9)
         val remappedMatrix = FloatArray(9)
-        val orientationAngles = FloatArray(3)
+        val relMatrix = FloatArray(9)
 
-        fun normalizeAngleDeg(deg: Float): Float {
-            var d = deg
-            while (d > 180f) d -= 360f
-            while (d < -180f) d += 360f
-            return d
-        }
-
-        fun updateFromAngles(pitchDeg: Float, rollDeg: Float) {
-            if (!hasBaseline) {
-                hasBaseline = true
-                basePitch = pitchDeg
-                baseRoll = rollDeg
-                smoothPitch = 0f
-                smoothRoll = 0f
-                return
+        fun applySmoothedAngles(
+            rawPitchDeg: Float,
+            rawRollDeg: Float,
+            rawTwistDeg: Float,
+            timestampNanos: Long,
+        ) {
+            val dtSec = if (lastTimestampNanos > 0L && timestampNanos > lastTimestampNanos) {
+                ((timestampNanos - lastTimestampNanos) * 1e-9f).coerceIn(0.002f, 0.1f)
+            } else {
+                0.016f
             }
-            val rawDPitch = normalizeAngleDeg(pitchDeg - basePitch)
-            val rawDRoll = normalizeAngleDeg(rollDeg - baseRoll)
-            // Небольшая мёртвая зона устраняет дрожание в покое
-            val targetPitch = if (abs(rawDPitch) < 0.8f) 0f else rawDPitch.coerceIn(-30f, 30f)
-            val targetRoll = if (abs(rawDRoll) < 0.8f) 0f else rawDRoll.coerceIn(-30f, 30f)
+            lastTimestampNanos = timestampNanos
 
-            smoothPitch += (targetPitch - smoothPitch) * 0.14f
-            smoothRoll += (targetRoll - smoothRoll) * 0.14f
-            state = DeviceTiltState(pitchDeg = smoothPitch, rollDeg = smoothRoll)
+            // Мягкая мёртвая зона убирает микродрожание в руке и на столе
+            val deadzone = 0.45f
+            val targetPitch = if (abs(rawPitchDeg) < deadzone) 0f else rawPitchDeg.coerceIn(-36f, 36f)
+            val targetRoll = if (abs(rawRollDeg) < deadzone) 0f else rawRollDeg.coerceIn(-36f, 36f)
+            val targetTwist = if (abs(rawTwistDeg) < deadzone) 0f else rawTwistDeg.coerceIn(-16f, 16f)
+
+            // Временная константа ~68 мс: мгновенный, но бархатистый отклик на 120 Гц экранах
+            val alpha = (1f - exp(-dtSec / 0.068f)).coerceIn(0.04f, 0.65f)
+            smoothPitch += (targetPitch - smoothPitch) * alpha
+            smoothRoll += (targetRoll - smoothRoll) * alpha
+            smoothTwist += (targetTwist - smoothTwist) * alpha
+
+            // Обновляем Compose-состояние только при заметном изменении угла (меньше рекомпозиций)
+            if (abs(smoothPitch - state.pitchDeg) > 0.03f ||
+                abs(smoothRoll - state.rollDeg) > 0.03f ||
+                abs(smoothTwist - state.twistDeg) > 0.03f
+            ) {
+                state = DeviceTiltState(
+                    pitchDeg = smoothPitch,
+                    rollDeg = smoothRoll,
+                    twistDeg = smoothTwist,
+                )
+            }
         }
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 val rotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
                     ?: Surface.ROTATION_0
-                if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR ||
-                    event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR
+                if (lastRotation != -1 && lastRotation != rotation) {
+                    // При повороте экрана автоматически переснимаем базовую точку отсчёта
+                    hasBaseline = false
+                    baselineSamples = 0
+                }
+                lastRotation = rotation
+
+                if (event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR ||
+                    event.sensor.type == Sensor.TYPE_ROTATION_VECTOR
                 ) {
                     SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
                     val (axisX, axisY) = when (rotation) {
@@ -114,23 +153,110 @@ fun rememberDeviceTiltState(enabled: Boolean): DeviceTiltState {
                         else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
                     }
                     SensorManager.remapCoordinateSystem(rotMatrix, axisX, axisY, remappedMatrix)
-                    SensorManager.getOrientation(remappedMatrix, orientationAngles)
-                    val pitchDeg = (orientationAngles[1] * 180f / PI.toFloat())
-                    val rollDeg = (orientationAngles[2] * 180f / PI.toFloat())
-                    updateFromAngles(pitchDeg, rollDeg)
-                } else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+
+                    if (!hasBaseline) {
+                        System.arraycopy(remappedMatrix, 0, baseMatrix, 0, 9)
+                        hasBaseline = true
+                        baselineSamples = 1
+                        lastTimestampNanos = event.timestamp
+                        return
+                    }
+
+                    // Вычисляем точную относительную матрицу R_rel = R0^T * R_cur в осях экрана
+                    // (без угла Эйлера — нет gimbal lock даже строго вертикально на 90°!)
+                    for (r in 0..2) {
+                        val b0 = baseMatrix[r]
+                        val b1 = baseMatrix[3 + r]
+                        val b2 = baseMatrix[6 + r]
+                        for (c in 0..2) {
+                            relMatrix[r * 3 + c] =
+                                b0 * remappedMatrix[c] +
+                                    b1 * remappedMatrix[3 + c] +
+                                    b2 * remappedMatrix[6 + c]
+                        }
+                    }
+
+                    val m00 = relMatrix[0]
+                    val m01 = relMatrix[1]
+                    val m02 = relMatrix[2]
+                    val m10 = relMatrix[3]
+                    val m11 = relMatrix[4]
+                    val m12 = relMatrix[5]
+                    val m20 = relMatrix[6]
+                    val m21 = relMatrix[7]
+                    val m22 = relMatrix[8]
+
+                    val trace = (m00 + m11 + m22).coerceIn(-1f, 3f)
+                    val cosTheta = ((trace - 1f) * 0.5f).coerceIn(-1f, 1f)
+                    val theta = acos(cosTheta)
+                    val sinTheta = sin(theta)
+                    val logScale = when {
+                        theta < 1e-4f -> 0.5f
+                        abs(sinTheta) < 1e-3f -> 0f
+                        else -> theta / (2f * sinTheta)
+                    }
+
+                    val rxDeg = (m21 - m12) * logScale * RAD_TO_DEG
+                    val ryDeg = (m02 - m20) * logScale * RAD_TO_DEG
+                    val rzDeg = (m10 - m01) * logScale * RAD_TO_DEG
+
+                    // Стабилизируем стартовую точку по первым 3 кадрам, если рука ещё чуть дрогнула
+                    if (baselineSamples < 3) {
+                        baselineSamples++
+                        if (abs(theta * RAD_TO_DEG) < 6f) {
+                            System.arraycopy(remappedMatrix, 0, baseMatrix, 0, 9)
+                            lastTimestampNanos = event.timestamp
+                            return
+                        }
+                    }
+
+                    applySmoothedAngles(
+                        rawPitchDeg = rxDeg,
+                        rawRollDeg = ryDeg,
+                        rawTwistDeg = rzDeg,
+                        timestampNanos = event.timestamp,
+                    )
+                } else {
+                    // Векторный fallback без gimbal lock по гравитации/акселерометру
                     val ax = event.values[0]
                     val ay = event.values[1]
                     val az = event.values[2]
-                    val (rx, ry) = when (rotation) {
+                    val (gxRaw, gyRaw) = when (rotation) {
                         Surface.ROTATION_90 -> -ay to ax
                         Surface.ROTATION_180 -> -ax to -ay
                         Surface.ROTATION_270 -> ay to -ax
                         else -> ax to ay
                     }
-                    val pitchDeg = atan2(ry, hypot(rx, az)) * 180f / PI.toFloat()
-                    val rollDeg = atan2(-rx, hypot(ry, az)) * 180f / PI.toFloat()
-                    updateFromAngles(pitchDeg, rollDeg)
+                    val norm = sqrt(gxRaw * gxRaw + gyRaw * gyRaw + az * az)
+                    if (norm < 1e-3f) return
+                    val gx = gxRaw / norm
+                    val gy = gyRaw / norm
+                    val gz = az / norm
+
+                    if (!hasBaseline) {
+                        baseGx = gx
+                        baseGy = gy
+                        baseGz = gz
+                        hasBaseline = true
+                        lastTimestampNanos = event.timestamp
+                        return
+                    }
+
+                    // Ось-угол между базовой гравитацией и текущей (корректно работает и вертикально)
+                    val cx = baseGy * gz - baseGz * gy
+                    val cy = baseGz * gx - baseGx * gz
+                    val cz = baseGx * gy - baseGy * gx
+                    val crossLen = sqrt(cx * cx + cy * cy + cz * cz)
+                    val dot = (baseGx * gx + baseGy * gy + baseGz * gz).coerceIn(-1f, 1f)
+                    val angle = atan2(crossLen, dot)
+                    val factor = if (crossLen > 1e-5f) (angle / crossLen) * RAD_TO_DEG else 0f
+
+                    applySmoothedAngles(
+                        rawPitchDeg = -cx * factor,
+                        rawRollDeg = -cy * factor,
+                        rawTwistDeg = -cz * factor,
+                        timestampNanos = event.timestamp,
+                    )
                 }
             }
 
@@ -140,6 +266,11 @@ fun rememberDeviceTiltState(enabled: Boolean): DeviceTiltState {
         fun startListening() {
             if (!registered) {
                 hasBaseline = false
+                baselineSamples = 0
+                lastTimestampNanos = 0L
+                smoothPitch = 0f
+                smoothRoll = 0f
+                smoothTwist = 0f
                 sensorManager.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_GAME)
                 registered = true
             }

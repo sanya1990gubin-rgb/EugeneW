@@ -17,7 +17,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -27,9 +30,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,9 +61,11 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tab
@@ -75,16 +82,19 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -101,6 +111,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -111,6 +122,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.example.R
 import com.example.core.blur.LocalBlurEnabled
 import com.example.core.blur.NaturalBlurDefaults
@@ -123,6 +136,9 @@ import com.example.core.model.SearchEngine
 import com.example.core.model.ThemeMode
 import com.example.core.motion.EwMotion
 import com.example.core.motion.ewPressScale
+import com.example.core.security.BrowserSecurity
+import com.example.core.share.LinkContextAction
+import com.example.core.share.LinkHoldActionMenuCard
 import com.example.features.library.SwipeToDeleteHistoryRow
 import com.example.ui.theme.EwShapes
 import kotlinx.coroutines.delay
@@ -137,6 +153,7 @@ private data class SuggestionRow(
     val subtitle: String,
     val url: String,
     val isBookmark: Boolean,
+    val deviceName: String = "",
 )
 
 private data class QuickDeckAction(
@@ -169,6 +186,8 @@ fun SearchPanelContent(
     settings: BrowserSettings,
     dragHandleModifier: Modifier,
     searchPillAlpha: Float = 1f,
+    revealProgress: Float = 1f,
+    isRevealed: Boolean = true,
     onSearchPillBoundsChanged: (Rect) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onSubmit: (String) -> Unit,
@@ -184,14 +203,41 @@ fun SearchPanelContent(
     onTranslatePage: () -> Unit,
     onOpenSettings: () -> Unit,
     onCycleTheme: () -> Unit,
+    onOpenNearbyReceive: () -> Unit = {},
+    onOpenGroups: () -> Unit = {},
+    isLinkHoldMenuOpen: Boolean = false,
+    linkHoldHoveredIndex: Int? = null,
+    onLinkHoldMenuStart: (url: String, anchorBoundsInRoot: Rect) -> Unit = { _, _ -> },
+    onLinkHoldDragPosition: (rootPosition: Offset) -> Unit = {},
+    onLinkHoldRelease: (rootPosition: Offset) -> Unit = {},
+    onLinkHoldMenuBoundsChanged: (List<Rect>) -> Unit = {},
+    onLinkHoldActionSelected: (LinkContextAction) -> Unit = {},
+    onLinkHoldMenuDismiss: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val linkCopiedMsg = stringResource(R.string.link_copied)
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    var searchPillBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var urlBoxOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val currentQuery by rememberUpdatedState(query)
+    val currentActiveUrl by rememberUpdatedState(currentUrl)
+    val currentHapticsEnabled by rememberUpdatedState(settings.hapticsEnabled)
+    val currentOnLinkHoldMenuStart by rememberUpdatedState(onLinkHoldMenuStart)
+    val currentOnLinkHoldDragPosition by rememberUpdatedState(onLinkHoldDragPosition)
+    val currentOnLinkHoldRelease by rememberUpdatedState(onLinkHoldRelease)
+    val currentIsLinkHoldMenuOpen by rememberUpdatedState(isLinkHoldMenuOpen)
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val currentImeBottomPx by rememberUpdatedState(imeBottomPx)
+    val isKeyboardOpenNow: () -> Boolean = {
+        currentImeBottomPx > 0 ||
+            (ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true)
+    }
+    val currentIsKeyboardOpen by rememberUpdatedState(isKeyboardOpenNow)
     val fieldInteraction = remember { MutableInteractionSource() }
     val isFieldFocused by fieldInteraction.collectIsFocusedAsState()
     var favoriteCenterInRoot by remember { mutableStateOf(Offset.Zero) }
@@ -210,17 +256,58 @@ fun SearchPanelContent(
     }
 
     val searchPillFocusScale by animateFloatAsState(
-        targetValue = if (isFieldFocused) 1.015f else 1f,
-        animationSpec = EwMotion.TactilePressSpring,
+        targetValue = when {
+            isLinkHoldMenuOpen -> 1.03f
+            isFieldFocused -> 1.015f
+            else -> 1f
+        },
+        animationSpec = EwMotion.SpatialSpringFloat,
         label = "search_pill_focus_scale",
     )
 
-    LaunchedEffect(Unit) {
-        delay(170)
-        try {
-            focusRequester.requestFocus()
-            keyboardController?.show()
-        } catch (_: Exception) {
+    val panelBackdropBlurDp by animateDpAsState(
+        targetValue = if (isLinkHoldMenuOpen && !settings.lowEndDeviceMode) 12.dp else 0.dp,
+        animationSpec = tween(durationMillis = 160),
+        label = "search_link_menu_backdrop_blur",
+    )
+    val panelBackdropBlurPx = with(density) { panelBackdropBlurDp.toPx() }
+    val panelBackdropBlurEffect = remember(panelBackdropBlurPx, settings.lowEndDeviceMode) {
+        if (!settings.lowEndDeviceMode &&
+            NaturalBlurDefaults.supportsHardwareBlur &&
+            panelBackdropBlurPx > 0.5f
+        ) {
+            android.graphics.RenderEffect.createBlurEffect(
+                panelBackdropBlurPx,
+                panelBackdropBlurPx,
+                Shader.TileMode.CLAMP,
+            ).asComposeRenderEffect()
+        } else {
+            null
+        }
+    }
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (isLinkHoldMenuOpen) 0.24f else 0f,
+        animationSpec = tween(durationMillis = 140),
+        label = "search_link_menu_scrim_alpha",
+    )
+
+    LaunchedEffect(isLinkHoldMenuOpen) {
+        if (isLinkHoldMenuOpen) {
+            try {
+                keyboardController?.hide()
+                focusManager.clearFocus(force = true)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    LaunchedEffect(isRevealed) {
+        if (isRevealed && !currentIsLinkHoldMenuOpen) {
+            try {
+                focusRequester.requestFocus()
+                keyboardController?.show()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -259,6 +346,7 @@ fun SearchPanelContent(
                     subtitle = it.displayDomain,
                     url = it.url,
                     isBookmark = false,
+                    deviceName = it.deviceName,
                 )
             }
         bookmarkRows + historyRows
@@ -316,6 +404,12 @@ fun SearchPanelContent(
         add(QuickDeckAction("new_tab", Icons.Rounded.Add, newTabStr, "quick_new_tab_chip") {
             tick(); onNewTab()
         })
+        add(QuickDeckAction("groups", Icons.Rounded.Group, "Группы", "quick_groups_chip") {
+            tick(); onOpenGroups()
+        })
+        add(QuickDeckAction("nearby", Icons.Rounded.Nfc, "Рядом", "quick_nearby_share_chip") {
+            tick(); onOpenNearbyReceive()
+        })
         add(QuickDeckAction("bookmarks", Icons.Rounded.Bookmark, bookmarksStr, "quick_bookmarks_chip") {
             tick(); onOpenBookmarks()
         })
@@ -360,9 +454,18 @@ fun SearchPanelContent(
             }
     }
 
+    val revealAlpha = revealProgress.coerceIn(0f, 1f)
+
     Column(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer {
+                alpha = revealAlpha
+                val s = 0.94f + 0.06f * revealProgress
+                scaleX = s
+                scaleY = s
+                translationY = (1f - revealProgress) * with(density) { 20.dp.toPx() }
+            }
             .padding(top = 12.dp, bottom = 12.dp),
     ) {
         Box(
@@ -370,6 +473,10 @@ fun SearchPanelContent(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
                 .then(dragHandleModifier)
+                .graphicsLayer {
+                    renderEffect = panelBackdropBlurEffect
+                    alpha = if (isLinkHoldMenuOpen) 0.45f else 1f
+                }
                 .padding(top = 2.dp, bottom = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -382,31 +489,42 @@ fun SearchPanelContent(
             )
         }
         // Заголовок собирается из частиц со стороны нижней кнопки "+"
-        ParticleRevealText(
-            text = if (isHomeTab) {
-                stringResource(R.string.new_tab_header)
-            } else {
-                stringResource(R.string.search_header)
-            },
-            animate = settings.particleAnimationsEnabled,
-            triggerKey = isHomeTab,
-            modifier = Modifier
-                .padding(horizontal = 12.dp)
-                .padding(bottom = 6.dp)
-                .then(dragHandleModifier),
-        )
+        if (isRevealed || !settings.particleAnimationsEnabled) {
+            ParticleRevealText(
+                text = if (isHomeTab) {
+                    stringResource(R.string.new_tab_header)
+                } else {
+                    stringResource(R.string.search_header)
+                },
+                animate = settings.particleAnimationsEnabled && settings.animationsEnabled,
+                triggerKey = isHomeTab,
+                modifier = Modifier
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 6.dp)
+                    .graphicsLayer {
+                        renderEffect = panelBackdropBlurEffect
+                        alpha = if (isLinkHoldMenuOpen) 0.45f else 1f
+                    }
+                    .then(dragHandleModifier),
+            )
+        } else {
+            Spacer(modifier = Modifier.height(26.dp))
+        }
 
-        // Верхняя пилюля поиска (+ кнопка избранного на месте кнопки вставки) — точный размер нижнего тубуса (48.dp)
+        // Верхняя пилюля поиска — при вызове меню используется ИМЕННО ОНА (без дубликата!)
         NaturalBlurSurface(
             shape = EwShapes.Pill,
-            elevation = NaturalBlurElevation.Nested,
+            elevation = if (isLinkHoldMenuOpen) NaturalBlurElevation.Primary else NaturalBlurElevation.Nested,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
                 .height(48.dp)
+                .zIndex(if (isLinkHoldMenuOpen) 25f else 1f)
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
-                        onSearchPillBoundsChanged(coords.boundsInRoot())
+                        val bounds = coords.boundsInRoot()
+                        searchPillBoundsInRoot = bounds
+                        onSearchPillBoundsChanged(bounds)
                     }
                 }
                 .graphicsLayer {
@@ -414,7 +532,15 @@ fun SearchPanelContent(
                     scaleX = searchPillFocusScale
                     scaleY = searchPillFocusScale
                 }
-                .then(dragHandleModifier),
+                .border(
+                    width = 1.dp,
+                    color = if (isLinkHoldMenuOpen) {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+                    } else {
+                        Color.Transparent
+                    },
+                    shape = EwShapes.Pill,
+                ),
         ) {
             Row(
                 modifier = Modifier
@@ -436,7 +562,76 @@ fun SearchPanelContent(
                 Spacer(modifier = Modifier.width(10.dp))
 
                 Box(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) {
+                                urlBoxOriginInRoot = coords.boundsInRoot().topLeft
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial,
+                                )
+                                val targetUrl = currentQuery.ifBlank { currentActiveUrl }.trim()
+                                val canOpenMenu = !currentIsKeyboardOpen() &&
+                                    targetUrl.isNotBlank() &&
+                                    BrowserSecurity.isSafeWebUrl(targetUrl)
+                                if (!canOpenMenu) return@awaitEachGesture
+
+                                val slop = viewConfiguration.touchSlop * 1.4f
+                                var lastPos = down.position
+                                var cancelled = false
+
+                                val completedHold = withTimeoutOrNull(280L) {
+                                    while (true) {
+                                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                        if (change == null || !change.pressed || currentIsKeyboardOpen()) {
+                                            cancelled = true
+                                            break
+                                        }
+                                        lastPos = change.position
+                                        if ((lastPos - down.position).getDistance() > slop) {
+                                            cancelled = true
+                                            break
+                                        }
+                                    }
+                                    !cancelled
+                                }
+
+                                if (completedHold != null || currentIsKeyboardOpen()) {
+                                    // Finger lifted/moved or keyboard opened before hold threshold: let BasicTextField handle normally.
+                                    return@awaitEachGesture
+                                }
+
+                                // Hold threshold reached with keyboard closed — launch iOS-style floating link preview + menu!
+                                if (currentHapticsEnabled) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                }
+                                focusManager.clearFocus(force = true)
+
+                                val anchor = searchPillBoundsInRoot
+                                currentOnLinkHoldMenuStart(targetUrl, anchor)
+                                var lastRootPos = urlBoxOriginInRoot + lastPos
+                                currentOnLinkHoldDragPosition(lastRootPos)
+
+                                while (true) {
+                                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                    if (change == null) break
+                                    change.consume()
+                                    lastRootPos = urlBoxOriginInRoot + change.position
+                                    if (!change.pressed) {
+                                        break
+                                    }
+                                    currentOnLinkHoldDragPosition(lastRootPos)
+                                }
+                                currentOnLinkHoldRelease(lastRootPos)
+                            }
+                        },
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     androidx.compose.animation.AnimatedVisibility(
@@ -454,20 +649,26 @@ fun SearchPanelContent(
                     }
                     BasicTextField(
                         value = query,
-                        onValueChange = onQueryChange,
+                        onValueChange = { next ->
+                            if (!currentIsLinkHoldMenuOpen) onQueryChange(next)
+                        },
+                        enabled = true,
+                        readOnly = isLinkHoldMenuOpen,
                         singleLine = true,
                         interactionSource = fieldInteraction,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        cursorBrush = SolidColor(
+                            if (isLinkHoldMenuOpen) Color.Transparent else MaterialTheme.colorScheme.primary,
+                        ),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
                             imeAction = ImeAction.Go,
                         ),
                         keyboardActions = KeyboardActions(
                             onGo = {
-                                if (query.isNotBlank()) {
+                                if (!isLinkHoldMenuOpen && query.isNotBlank()) {
                                     if (settings.hapticsEnabled) {
                                         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                     }
@@ -478,6 +679,12 @@ fun SearchPanelContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
+                            .onFocusChanged { focusState ->
+                                if (currentIsLinkHoldMenuOpen && focusState.isFocused) {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                }
+                            }
                             .testTag("search_bar_input"),
                     )
                 }
@@ -765,21 +972,33 @@ fun SearchPanelContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Иммерсивная стопка карточек быстрых действий на всю ширину панели с мягким растворением у краёв
-        val deckEdgeFadeBrush = remember {
-            Brush.horizontalGradient(
-                0.00f to Color.Transparent,
-                0.09f to Color.White,
-                0.91f to Color.White,
-                1.00f to Color.Transparent,
-            )
-        }
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        renderEffect = panelBackdropBlurEffect
+                    },
+            ) {
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Иммерсивная стопка карточек быстрых действий на всю ширину панели с мягким растворением у краёв
+                val deckEdgeFadeBrush = remember {
+                    Brush.horizontalGradient(
+                        0.00f to Color.Transparent,
+                        0.09f to Color.White,
+                        0.91f to Color.White,
+                        1.00f to Color.Transparent,
+                    )
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
             HorizontalPager(
                 state = pagerState,
                 contentPadding = PaddingValues(horizontal = 92.dp),
@@ -854,8 +1073,8 @@ fun SearchPanelContent(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                repeat(quickActions.size.coerceAtMost(9)) { idx ->
-                    val isActive = idx == pagerState.currentPage.coerceAtMost(8)
+                repeat(quickActions.size.coerceAtMost(10)) { idx ->
+                    val isActive = idx == pagerState.currentPage.coerceAtMost(9)
                     val dotWidth by animateDpAsState(
                         targetValue = if (isActive) 16.dp else 5.dp,
                         animationSpec = EwMotion.SpatialSpringDp,
@@ -915,6 +1134,7 @@ fun SearchPanelContent(
                             icon = Icons.Rounded.Language,
                             title = item.title,
                             subtitle = item.subtitle,
+                            deviceName = item.deviceName,
                             onClick = {
                                 tick()
                                 onSubmit(item.url)
@@ -954,6 +1174,43 @@ fun SearchPanelContent(
                     }
                 }
             }
+        }
+    }
+
+            if (isLinkHoldMenuOpen || scrimAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = scrimAlpha))
+                        .then(
+                            if (isLinkHoldMenuOpen) {
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onLinkHoldMenuDismiss,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .testTag("link_hold_menu_backdrop"),
+                )
+            }
+
+            // Frosted concentric action menu card anchored directly below the exact same URL pill
+            LinkHoldActionMenuCard(
+                visible = isLinkHoldMenuOpen,
+                hoveredIndex = linkHoldHoveredIndex,
+                hapticsEnabled = settings.hapticsEnabled,
+                blurEnabled = !settings.lowEndDeviceMode,
+                onMenuBoundsChanged = onLinkHoldMenuBoundsChanged,
+                onActionSelected = onLinkHoldActionSelected,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .zIndex(30f),
+            )
         }
     }
 }

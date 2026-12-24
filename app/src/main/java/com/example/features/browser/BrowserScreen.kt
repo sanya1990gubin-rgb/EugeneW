@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -62,9 +61,14 @@ fun BrowserScreen(
     pendingCommand: EngineCommand?,
     onCommandHandled: () -> Unit,
     onRetry: () -> Unit,
+    sitePolicies: Map<String, com.example.core.model.SiteSecurityPolicy> = emptyMap(),
     isDockVisible: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    androidx.compose.runtime.LaunchedEffect(sitePolicies) {
+        pool.updateSitePolicies(sitePolicies)
+    }
+
     val animatedProgress by animateFloatAsState(
         targetValue = tab.progress.coerceIn(0f, 1f),
         animationSpec = EwMotion.GentleSpringFloat,
@@ -75,12 +79,6 @@ fun BrowserScreen(
         targetValue = if (tab.isLoading && animatedProgress > 0f && animatedProgress < 1f) 2.5.dp else 0.dp,
         animationSpec = EwMotion.SpatialSpringDp,
         label = "browser_progress_height",
-    )
-
-    val bottomDockPadding by animateDpAsState(
-        targetValue = if (isDockVisible) 80.dp else 0.dp,
-        animationSpec = EwMotion.SpatialSpringDp,
-        label = "browser_bottom_dock_padding",
     )
 
     Box(
@@ -97,10 +95,7 @@ fun BrowserScreen(
             pool = pool,
             pendingCommand = pendingCommand,
             onCommandHandled = onCommandHandled,
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .padding(bottom = bottomDockPadding.coerceAtLeast(0.dp)),
+            modifier = Modifier.fillMaxSize(),
         )
 
         // Минималистичная полоса загрузки сверху с мягким появлением/схлопыванием
@@ -121,7 +116,7 @@ fun BrowserScreen(
             }
         }
 
-        // Спокойное сообщение об ошибке загрузки страницы
+        // Спокойное сообщение об ошибке загрузки страницы или блокировке безопасности
         AnimatedVisibility(
             visible = tab.errorMessage != null,
             enter = fadeIn() + scaleIn(initialScale = 0.92f, animationSpec = EwMotion.SpatialSpringFloat),
@@ -129,6 +124,8 @@ fun BrowserScreen(
             modifier = Modifier.align(Alignment.Center),
         ) {
             val retryInteraction = remember { MutableInteractionSource() }
+            val errorText = tab.errorMessage?.takeIf { it.isNotBlank() && it != "error" }
+                ?: stringResource(R.string.page_load_error)
             NaturalBlurSurface(
                 shape = EwShapes.Sheet,
                 elevation = NaturalBlurElevation.Primary,
@@ -148,7 +145,7 @@ fun BrowserScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = stringResource(R.string.page_load_error),
+                        text = errorText,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )

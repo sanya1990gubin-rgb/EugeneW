@@ -57,6 +57,8 @@ fun TabStackDotScrubber(
     onScrubActiveChange: (Boolean) -> Unit,
     onTapPage: (Int) -> Unit,
     onCommitPage: (Int) -> Unit,
+    forceScrubVisual: Boolean = false,
+    forcedActivePage: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
@@ -87,13 +89,15 @@ fun TabStackDotScrubber(
             }
     }
 
+    val visuallyScrubbing = isScrubbing || forceScrubVisual
+
     val pillScale by animateFloatAsState(
-        targetValue = if (isScrubbing) 1.08f else 1f,
+        targetValue = if (visuallyScrubbing) 1.08f else 1f,
         animationSpec = EwMotion.TactilePressSpring,
         label = "dot_scrubber_pill_scale",
     )
     val pillColor by animateColorAsState(
-        targetValue = if (isScrubbing) {
+        targetValue = if (visuallyScrubbing) {
             MaterialTheme.colorScheme.surfaceContainerLowest
         } else {
             Color.Transparent
@@ -101,33 +105,37 @@ fun TabStackDotScrubber(
         label = "dot_scrubber_pill_color",
     )
     val pillPadH by animateDpAsState(
-        targetValue = if (isScrubbing) 18.dp else 8.dp,
+        targetValue = if (visuallyScrubbing) 18.dp else 8.dp,
         animationSpec = EwMotion.SpatialSpringDp,
         label = "dot_scrubber_pad_h",
     )
     val pillPadV by animateDpAsState(
-        targetValue = if (isScrubbing) 12.dp else 6.dp,
+        targetValue = if (visuallyScrubbing) 12.dp else 6.dp,
         animationSpec = EwMotion.SpatialSpringDp,
         label = "dot_scrubber_pad_v",
     )
     val targetPillWidthDp = (dotCount * 24).dp.coerceIn(136.dp, 260.dp)
     val minPillWidth by animateDpAsState(
-        targetValue = if (isScrubbing) targetPillWidthDp else 0.dp,
+        targetValue = if (visuallyScrubbing) targetPillWidthDp else 0.dp,
         animationSpec = EwMotion.SpatialSpringDp,
         label = "dot_scrubber_min_w",
     )
     val dotSpacing by animateDpAsState(
-        targetValue = if (isScrubbing) 10.dp else 6.dp,
+        targetValue = if (visuallyScrubbing) 10.dp else 6.dp,
         animationSpec = EwMotion.SpatialSpringDp,
         label = "dot_scrubber_spacing",
     )
     val dotHeight by animateDpAsState(
-        targetValue = if (isScrubbing) 9.dp else 5.dp,
+        targetValue = if (visuallyScrubbing) 9.dp else 5.dp,
         animationSpec = EwMotion.SpatialSpringDp,
         label = "dot_scrubber_dot_h",
     )
 
-    val displayedPage = if (isScrubbing) scrubPage else pagerState.currentPage.coerceIn(0, safeTotal - 1)
+    val displayedPage = when {
+        isScrubbing -> scrubPage
+        forceScrubVisual && forcedActivePage != null -> forcedActivePage.coerceIn(0, safeTotal - 1)
+        else -> pagerState.currentPage.coerceIn(0, safeTotal - 1)
+    }
     val activeDotIndex = if (safeTotal <= 1 || dotCount <= 1) {
         0
     } else if (safeTotal <= 8) {
@@ -278,8 +286,8 @@ fun TabStackDotScrubber(
                 repeat(dotCount) { idx ->
                     val isActive = idx == activeDotIndex
                     val targetWidth = when {
-                        isScrubbing && isActive -> 24.dp
-                        isScrubbing -> 9.dp
+                        visuallyScrubbing && isActive -> 24.dp
+                        visuallyScrubbing -> 9.dp
                         isActive -> 18.dp
                         else -> 6.dp
                     }
@@ -292,7 +300,7 @@ fun TabStackDotScrubber(
                         targetValue = if (isActive) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = if (isScrubbing) 0.30f else 0.24f)
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = if (visuallyScrubbing) 0.30f else 0.24f)
                         },
                         label = "tab_stack_dot_color",
                     )
