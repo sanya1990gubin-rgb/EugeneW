@@ -699,6 +699,38 @@ fun SearchPanelContent(
                 ) { hasText ->
                     if (hasText) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!isHomeTab) {
+                                val inlineFavInteraction = remember { MutableInteractionSource() }
+                                IconButton(
+                                    onClick = {
+                                        if (settings.hapticsEnabled) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        }
+                                        keyboardController?.hide()
+                                        onFavoriteButtonClick(favoriteCenterInRoot)
+                                    },
+                                    interactionSource = inlineFavInteraction,
+                                    modifier = Modifier
+                                        .onGloballyPositioned { coords ->
+                                            if (coords.isAttached) {
+                                                favoriteCenterInRoot = coords.boundsInRoot().center
+                                            }
+                                        }
+                                        .ewPressScale(inlineFavInteraction, pressedScale = 0.84f)
+                                        .testTag("search_inline_favorite_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                        contentDescription = stringResource(R.string.favorites_cd),
+                                        tint = if (isCurrentBookmarked) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
                             val clearInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = {
@@ -748,8 +780,8 @@ fun SearchPanelContent(
                             val goEdgeMaskBrush = remember {
                                 Brush.verticalGradient(
                                     0.00f to Color.Transparent,
-                                    0.08f to Color.White,
-                                    0.92f to Color.White,
+                                    0.02f to Color.White,
+                                    0.98f to Color.White,
                                     1.00f to Color.Transparent,
                                 )
                             }
@@ -984,7 +1016,7 @@ fun SearchPanelContent(
                         renderEffect = panelBackdropBlurEffect
                     },
             ) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
                 // Иммерсивная стопка карточек быстрых действий на всю ширину панели с мягким растворением у краёв
                 val deckEdgeFadeBrush = remember {
@@ -1006,7 +1038,7 @@ fun SearchPanelContent(
                 beyondViewportPageCount = 2,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(68.dp)
                     .graphicsLayer {
                         compositingStrategy = CompositingStrategy.Offscreen
                     }

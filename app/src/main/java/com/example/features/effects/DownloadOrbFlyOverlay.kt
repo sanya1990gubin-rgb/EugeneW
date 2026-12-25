@@ -1,7 +1,7 @@
 package com.example.features.effects
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.example.core.motion.EwMotion
 import kotlin.math.hypot
 
 data class DownloadOrbFlyEvent(
@@ -85,9 +86,9 @@ fun DownloadOrbFlyOverlay(
             // Dramatic slow launch -> fast accelerating strike
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = androidx.compose.animation.core.tween(
+                animationSpec = tween(
                     durationMillis = 680,
-                    easing = CubicBezierEasing(0.76f, 0.0f, 0.96f, 0.32f),
+                    easing = EwMotion.ImpactAccel,
                 ),
             )
             onImpact(impactDir)

@@ -380,11 +380,13 @@ fun NaturalBlurSurface(
                         renderEffect = memoizedBlurEffect
                     }
                     .drawWithContent {
-                        val rootW = backdropState?.rootSizePx?.width ?: 0
-                        val rootH = backdropState?.rootSizePx?.height ?: 0
+                        val rootW = backdropState?.rootSizePx?.width?.takeIf { it > 0 } ?: size.width.roundToInt()
+                        val rootH = backdropState?.rootSizePx?.height?.takeIf { it > 0 } ?: size.height.roundToInt()
                         if (rootW > 0 && rootH > 0 && size.width > 0f && size.height > 0f) {
-                            val dx = backdropState!!.originInRoot.x - surfaceOrigin.value.x
-                            val dy = backdropState.originInRoot.y - surfaceOrigin.value.y
+                            val originX = backdropState?.originInRoot?.x ?: 0f
+                            val originY = backdropState?.originInRoot?.y ?: 0f
+                            val dx = originX - surfaceOrigin.value.x
+                            val dy = originY - surfaceOrigin.value.y
                             translate(left = dx, top = dy) {
                                 drawImage(
                                     image = snapshotBackdrop,

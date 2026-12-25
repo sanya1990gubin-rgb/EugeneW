@@ -258,6 +258,14 @@ data class BrowserTab(
         }
 }
 
+data class RecentlyClosedTab(
+    val token: Long = System.nanoTime(),
+    val tab: BrowserTab,
+    val index: Int,
+    val wasActive: Boolean,
+    val durationSeconds: Int = 5,
+)
+
 data class HistoryItem(
     val id: Long = 0,
     val url: String,
@@ -336,6 +344,8 @@ data class BrowserUiState(
     val tutorialStep: TutorialStep? = null,
     val permissionsPromptPending: Boolean = false,
     val defaultBrowserPromptPending: Boolean = false,
+    val recentlyClosedTab: RecentlyClosedTab? = null,
+    val lastRestoredTab: Pair<String, Long>? = null,
 ) {
     val activeTab: BrowserTab
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
@@ -345,9 +355,12 @@ data class BrowserUiState(
 
     val isCurrentUrlBookmarked: Boolean
         get() {
-            val currentUrl = activeTab.url
+            val currentUrl = activeTab.url.trim()
             if (currentUrl.isBlank()) return false
-            return bookmarks.any { it.url == currentUrl }
+            val target = com.example.core.data.BrowserRepository.normalizeBookmarkUrl(currentUrl)
+            return bookmarks.any {
+                com.example.core.data.BrowserRepository.normalizeBookmarkUrl(it.url) == target
+            }
         }
 
     val isAnyOverlayOpen: Boolean

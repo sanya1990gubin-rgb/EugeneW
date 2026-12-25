@@ -13,7 +13,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -25,10 +24,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -106,6 +108,7 @@ import com.example.core.sync.LocalDeviceLabel
 import com.example.core.sync.SyncAuthHelper
 import com.example.core.sync.SyncAuthState
 import com.example.core.sync.findActivity
+import com.example.core.ui.UndoClosedTabBanner
 import com.example.engine.ChromiumWebViewPool
 import com.example.engine.WebFileChooserRequest
 import com.example.features.browser.BrowserScreen
@@ -255,6 +258,7 @@ fun BrowserApp(
     }
 
     val customVideoView by webViewPool.customVideoView.collectAsStateWithLifecycle()
+    val blockedAdsCount by webViewPool.blockedAdsCount.collectAsStateWithLifecycle()
 
     // Live download tracking + orb fly-and-impact physics state
     var downloadProgressMap by remember { mutableStateOf<Map<Long, DownloadProgressState>>(emptyMap()) }
@@ -643,7 +647,7 @@ fun BrowserApp(
                 openingTabsProgress.snapTo(0f)
                 openingTabsProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                    animationSpec = EwMotion.enterTween(250),
                 )
                 viewModel.dismissOverlays()
                 tabsPullProgress.snapTo(0f)
@@ -810,6 +814,22 @@ fun BrowserApp(
         state.tutorialStep == null &&
         !showPermissionsPrompt
 
+    // Ensure frosted dialogs always receive a fresh blurred WebView snapshot on non-home pages
+    val anySnapshotDialogOpen = anyFrostedDialogOpen ||
+        showPermissionsPrompt ||
+        showDefaultBrowserPrompt
+    LaunchedEffect(anySnapshotDialogOpen, activeTab.id, activeTab.isHome, state.settings.lowEndDeviceMode) {
+        if (anySnapshotDialogOpen && !activeTab.isHome && !state.settings.lowEndDeviceMode) {
+            val bmp = webViewPool.captureSnapshot(activeTab.id, scale = 0.24f)
+            if (bmp != null) {
+                try {
+                    orbBackdropBitmap = bmp.asImageBitmap()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     val maxPullBlur = maxOf(
         tabsPullProgress.value,
         pinnedPullProgress.value,
@@ -862,8 +882,8 @@ fun BrowserApp(
                 targetState = activeTab.isHome,
                 transitionSpec = {
                     if (state.settings.animationsEnabled) {
-                        (fadeIn() + scaleIn(initialScale = 0.96f, animationSpec = EwMotion.SpatialSpringFloat))
-                            .togetherWith(fadeOut() + scaleOut(targetScale = 0.97f))
+                        (fadeIn(EwMotion.enterTween(220)) + scaleIn(initialScale = 0.96f, animationSpec = EwMotion.enterTween(260)))
+                            .togetherWith(fadeOut(EwMotion.exitTween(160)) + scaleOut(targetScale = 0.97f, animationSpec = EwMotion.exitTween(160)))
                     } else {
                         fadeIn(animationSpec = tween(0)).togetherWith(fadeOut(animationSpec = tween(0)))
                     }
@@ -920,6 +940,7 @@ fun BrowserApp(
                     viewModel.dismissOverlays()
                     scope.launch { tabsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
                 },
+                restoredTabEvent = state.lastRestoredTab,
             )
 
             // Прямоугольник ЗАКРЕПЛЁННЫХ вкладок
@@ -944,7 +965,7 @@ fun BrowserApp(
                         openingPinnedProgress.snapTo(0f)
                         openingPinnedProgress.animateTo(
                             targetValue = 1f,
-                            animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+                            animationSpec = EwMotion.enterTween(250),
                         )
                         viewModel.dismissOverlays()
                         pinnedPullProgress.snapTo(0f)
@@ -962,6 +983,7 @@ fun BrowserApp(
                     viewModel.dismissOverlays()
                     scope.launch { pinnedPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
                 },
+                restoredTabEvent = state.lastRestoredTab,
             )
 
             // Вытягиваемое меню НАСТРОЕК (открывается свайпом вверх, как недавние вкладки)
@@ -1017,6 +1039,7 @@ fun BrowserApp(
                 downloadProgressMap = downloadProgressMap,
                 hasActiveDownloads = hasActiveDownloads,
                 downloadProgress = aggregateDownloadProgress,
+                blockedAdsCount = blockedAdsCount,
                 menuImpactOffset = Offset(menuImpactX.value, menuImpactY.value),
                 menuImpactScale = menuImpactScale.value,
                 onUrlPillBoundsChanged = { bounds -> compactUrlPillBounds = bounds },
@@ -1115,14 +1138,49 @@ fun BrowserApp(
                 onDismiss = viewModel::dismissOverlays,
             )
 
-            // Предупреждение о цепочке перенаправлений A -> B -> C в нижней панели над доком
+            // Баннер отмены закрытия вкладки (5 секунд, 5 соединений созвездия)
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                val isLandscapeBanner = maxWidth > maxHeight
+                val tabsOrPinnedOpen = tabsPullProgress.value > 0.2f || pinnedPullProgress.value > 0.2f
+                val bottomPadding = when {
+                    isLandscapeBanner -> 16.dp
+                    tabsOrPinnedOpen -> 18.dp
+                    else -> 98.dp
+                }
+                UndoClosedTabBanner(
+                    closedTab = state.recentlyClosedTab,
+                    hapticsEnabled = state.settings.hapticsEnabled,
+                    onUndo = viewModel::undoCloseTab,
+                    onDismiss = viewModel::dismissUndoClosedTab,
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .displayCutoutPadding()
+                        .padding(
+                            start = if (isLandscapeBanner && !tabsOrPinnedOpen) 82.dp else 14.dp,
+                            end = 14.dp,
+                            bottom = bottomPadding,
+                        ),
+                )
+            }
+
+            // Предупреждение о цепочке перенаправлений A -> B -> C
             if (!activeTab.isHome && !state.isAnyOverlayOpen) {
+                val isLandscapeScreen = androidx.compose.ui.platform.LocalConfiguration.current.let {
+                    it.screenWidthDp > it.screenHeightDp
+                }
                 RedirectChainBanner(
                     alert = activeTab.redirectAlert,
                     onDismiss = { viewModel.dismissRedirectAlert(activeTab.id) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(start = 12.dp, end = 12.dp, bottom = 104.dp),
+                        .padding(
+                            start = if (isLandscapeScreen) 82.dp else 12.dp,
+                            end = 12.dp,
+                            bottom = if (isLandscapeScreen) 16.dp else 104.dp,
+                        ),
                 )
             }
 
@@ -1219,6 +1277,7 @@ fun BrowserApp(
                     }
                 },
                 onDismiss = viewModel::dismissDefaultBrowserPrompt,
+                backdropSnapshot = orbBackdropBitmap,
             )
 
             // Стартовое меню настройки разрешений браузера (после прохождения или пропуска обучения)
@@ -1228,6 +1287,7 @@ fun BrowserApp(
                 hapticsEnabled = state.settings.hapticsEnabled,
                 onRequestPermission = handleRequestPermission,
                 onDismiss = viewModel::dismissPermissionsPrompt,
+                backdropSnapshot = orbBackdropBitmap,
             )
 
             // Собственное размытое меню выбора файлов для сайтов (Android Photo Picker + SAF)
@@ -1352,6 +1412,7 @@ fun BrowserApp(
                     }
                 },
                 onDismiss = { qrDialogUrl = null },
+                backdropSnapshot = orbBackdropBitmap,
             )
 
             // Real Bluetooth RFCOMM + NFC HCE Type 4 Tag sharing & receive dialog
@@ -1365,6 +1426,7 @@ fun BrowserApp(
                     receivedNearbyUrl = url to via
                 },
                 onDismiss = { nearbyShareVisible = false },
+                backdropSnapshot = orbBackdropBitmap,
             )
 
             // Explicit confirmation before opening any link received via NFC / Bluetooth
@@ -1382,6 +1444,7 @@ fun BrowserApp(
                     }
                 },
                 onDismiss = { receivedNearbyUrl = null },
+                backdropSnapshot = orbBackdropBitmap,
             )
 
             // Sync groups dialog (folders + device-tagged history synced via Firestore)
@@ -1421,6 +1484,7 @@ fun BrowserApp(
                     }
                 },
                 onDismiss = { groupsDialogVisible = false },
+                backdropSnapshot = orbBackdropBitmap,
             )
         },
     )

@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -91,6 +92,7 @@ fun GroupsSyncDialog(
     onAuthStateChanged: (SyncAuthState) -> Unit,
     onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit,
+    backdropSnapshot: ImageBitmap? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -111,6 +113,7 @@ fun GroupsSyncDialog(
         onDismiss = onDismiss,
         maxWidth = 560.dp,
         cornerRadius = 28.dp,
+        backdropSnapshot = backdropSnapshot,
         testTag = "groups_sync_dialog",
     ) {
         Column(

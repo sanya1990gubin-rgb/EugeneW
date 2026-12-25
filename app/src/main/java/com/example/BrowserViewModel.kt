@@ -14,6 +14,7 @@ import com.example.core.model.BrowserUiState
 import com.example.core.model.LibrarySection
 import com.example.core.model.PendingDownloadRequest
 import com.example.core.model.PendingExternalIntentRequest
+import com.example.core.model.RecentlyClosedTab
 import com.example.core.model.RedirectChainAlert
 import com.example.core.model.SearchEngine
 import com.example.core.model.SitePermissionRequest
@@ -25,6 +26,8 @@ import com.example.core.model.TutorialStep
 import com.example.core.model.UrlResolver
 import com.example.engine.BrowserEngineCallbacks
 import com.example.engine.EngineCommand
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,6 +65,11 @@ class BrowserViewModel(
 
     private val _favicons = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     val favicons: StateFlow<Map<String, Bitmap>> = _favicons.asStateFlow()
+
+    private var undoCloseJob: Job? = null
+    private var pendingDestroyTabId: String? = null
+    private var lastClosedTabFavicon: Pair<String, Bitmap>? = null
+    private var lastAutoSpawnedBlankTabId: String? = null
 
     init {
         viewModelScope.launch {
@@ -288,19 +296,138 @@ class BrowserViewModel(
     }
 
     fun closeTab(tabId: String) {
-        _pendingCommand.value = EngineCommand.DestroyTab(tabId)
+        val currentState = _uiState.value
+        val closedIndex = currentState.tabs.indexOfFirst { it.id == tabId }
+        val closedTab = if (closedIndex >= 0) currentState.tabs[closedIndex] else null
+        val closedFavicon = _favicons.value[tabId]
+        val wasActive = currentState.activeTabId == tabId
+
+        // Flush any previously closed tab whose 5-second undo window is now being superseded
+        val previousPendingDestroy = pendingDestroyTabId
+        if (previousPendingDestroy != null && previousPendingDestroy != tabId) {
+            _pendingCommand.value = EngineCommand.DestroyTab(previousPendingDestroy)
+        }
+        // Keep this tab's WebView alive during the 5-second undo window so Undo restores instantly
+        pendingDestroyTabId = tabId
         _favicons.update { it - tabId }
+
+        var spawnedBlankId: String? = null
+        val undoEntry = closedTab?.let {
+            RecentlyClosedTab(
+                tab = it.copy(isLoading = false, progress = 0f, errorMessage = null),
+                index = closedIndex,
+                wasActive = wasActive,
+                durationSeconds = UNDO_CLOSE_DURATION_SECONDS,
+            )
+        }
+        if (closedTab != null && closedFavicon != null) {
+            lastClosedTabFavicon = closedTab.id to closedFavicon
+        } else {
+            lastClosedTabFavicon = null
+        }
+
         _uiState.update { state ->
             val remaining = state.tabs.filterNot { it.id == tabId }
             if (remaining.isEmpty()) {
                 val fresh = BrowserTab(isDesktopMode = state.settings.desktopByDefault)
-                state.copy(tabs = listOf(fresh), activeTabId = fresh.id)
+                spawnedBlankId = fresh.id
+                state.copy(
+                    tabs = listOf(fresh),
+                    activeTabId = fresh.id,
+                    recentlyClosedTab = undoEntry,
+                )
             } else {
                 val nextActive = if (state.activeTabId == tabId) remaining.last().id else state.activeTabId
-                state.copy(tabs = remaining, activeTabId = nextActive)
+                state.copy(
+                    tabs = remaining,
+                    activeTabId = nextActive,
+                    recentlyClosedTab = undoEntry,
+                )
             }
         }
+        lastAutoSpawnedBlankTabId = spawnedBlankId
+
+        undoCloseJob?.cancel()
+        if (undoEntry != null) {
+            undoCloseJob = viewModelScope.launch {
+                delay(UNDO_CLOSE_DURATION_SECONDS * 1000L)
+                var expiredTabId: String? = null
+                _uiState.update { state ->
+                    if (state.recentlyClosedTab?.token == undoEntry.token) {
+                        expiredTabId = undoEntry.tab.id
+                        lastClosedTabFavicon = null
+                        lastAutoSpawnedBlankTabId = null
+                        state.copy(recentlyClosedTab = null)
+                    } else {
+                        state
+                    }
+                }
+                if (expiredTabId != null && pendingDestroyTabId == expiredTabId) {
+                    pendingDestroyTabId = null
+                    _pendingCommand.value = EngineCommand.DestroyTab(expiredTabId!!)
+                }
+            }
+        } else {
+            pendingDestroyTabId = null
+            _pendingCommand.value = EngineCommand.DestroyTab(tabId)
+        }
         persistSession()
+    }
+
+    fun undoCloseTab() {
+        val entry = _uiState.value.recentlyClosedTab ?: return
+        undoCloseJob?.cancel()
+        undoCloseJob = null
+        if (pendingDestroyTabId == entry.tab.id) {
+            pendingDestroyTabId = null
+        }
+        val currentCmd = _pendingCommand.value
+        if (currentCmd is EngineCommand.DestroyTab && currentCmd.tabId == entry.tab.id) {
+            _pendingCommand.value = null
+        }
+        val restoredFav = lastClosedTabFavicon?.takeIf { it.first == entry.tab.id }?.second
+        val replaceBlankId = lastAutoSpawnedBlankTabId
+        lastClosedTabFavicon = null
+        lastAutoSpawnedBlankTabId = null
+
+        if (restoredFav != null) {
+            _favicons.update { it + (entry.tab.id to restoredFav) }
+        }
+        val restoreToken = System.nanoTime()
+        _uiState.update { state ->
+            val baseTabs = if (
+                replaceBlankId != null &&
+                state.tabs.size == 1 &&
+                state.tabs.first().id == replaceBlankId &&
+                state.tabs.first().isHome
+            ) {
+                emptyList()
+            } else {
+                state.tabs.filterNot { it.id == entry.tab.id }
+            }
+            val insertAt = entry.index.coerceIn(0, baseTabs.size)
+            val updated = baseTabs.toMutableList().apply { add(insertAt, entry.tab) }
+            state.copy(
+                tabs = updated,
+                activeTabId = if (entry.wasActive) entry.tab.id else state.activeTabId,
+                recentlyClosedTab = null,
+                lastRestoredTab = entry.tab.id to restoreToken,
+            )
+        }
+        persistSession()
+    }
+
+    fun dismissUndoClosedTab() {
+        undoCloseJob?.cancel()
+        undoCloseJob = null
+        val destroyId = pendingDestroyTabId
+        pendingDestroyTabId = null
+        lastClosedTabFavicon = null
+        lastAutoSpawnedBlankTabId = null
+        if (destroyId != null) {
+            _pendingCommand.value = EngineCommand.DestroyTab(destroyId)
+        }
+        _uiState.update { it.copy(recentlyClosedTab = null) }
     }
 
     fun goHome() {
@@ -388,22 +515,27 @@ class BrowserViewModel(
 
     fun toggleBookmark() {
         val tab = _uiState.value.activeTab
-        if (tab.url.isBlank()) return
-        val exists = _uiState.value.bookmarks.any { it.url == tab.url }
+        val cleanUrl = tab.url.trim()
+        if (cleanUrl.isBlank() || cleanUrl.startsWith("about:", ignoreCase = true)) return
+        val targetNorm = BrowserRepository.normalizeBookmarkUrl(cleanUrl)
+        val exists = _uiState.value.bookmarks.any {
+            BrowserRepository.normalizeBookmarkUrl(it.url) == targetNorm
+        }
         viewModelScope.launch {
             if (exists) {
-                repository.removeBookmark(tab.url)
+                repository.removeBookmark(cleanUrl)
             } else {
-                repository.addBookmark(tab.url, tab.title.ifBlank { tab.displayDomain })
+                repository.addBookmark(cleanUrl, tab.title.ifBlank { tab.displayDomain.ifBlank { cleanUrl } })
             }
         }
     }
 
     fun addCurrentToBookmarks() {
         val tab = _uiState.value.activeTab
-        if (tab.url.isBlank()) return
+        val cleanUrl = tab.url.trim()
+        if (cleanUrl.isBlank() || cleanUrl.startsWith("about:", ignoreCase = true)) return
         viewModelScope.launch {
-            repository.addBookmark(tab.url, tab.title.ifBlank { tab.displayDomain })
+            repository.addBookmark(cleanUrl, tab.title.ifBlank { tab.displayDomain.ifBlank { cleanUrl } })
         }
     }
 
@@ -751,6 +883,7 @@ class BrowserViewModel(
 
     private companion object {
         const val DEFAULT_BROWSER_PROMPT_THRESHOLD_SECONDS = 600L
+        const val UNDO_CLOSE_DURATION_SECONDS = 5
     }
 
     private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {

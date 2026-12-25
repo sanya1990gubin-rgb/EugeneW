@@ -126,6 +126,7 @@ fun MenuPanelContent(
     modifier: Modifier = Modifier,
     settings: com.example.core.model.BrowserSettings = com.example.core.model.BrowserSettings(),
     sitePolicies: Map<String, com.example.core.model.SiteSecurityPolicy> = emptyMap(),
+    blockedAdsCount: Int = 0,
     onUpdateSitePolicy: (String, (com.example.core.model.SiteSecurityPolicy) -> com.example.core.model.SiteSecurityPolicy) -> Unit = { _, _ -> },
     onResetSitePolicy: (String) -> Unit = {},
 ) {
@@ -133,6 +134,8 @@ fun MenuPanelContent(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val copiedMsg = stringResource(R.string.link_copied)
+    val bookmarkAddedMsg = stringResource(R.string.added_to_favorites)
+    val bookmarkRemovedMsg = stringResource(R.string.bookmark_removed)
     val bookmarkBounce = remember { Animatable(1f) }
     val tick = {
         if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -153,289 +156,382 @@ fun MenuPanelContent(
             .fillMaxSize()
             .then(dragHandleModifier),
     ) {
-        val needsScroll = maxHeight < minContentHeight
-        val scrollMod = if (needsScroll) {
-            Modifier.verticalScroll(rememberScrollState())
-        } else {
-            Modifier
-        }
+        val isLandscapeMenu = maxWidth >= 480.dp && maxHeight < 460.dp
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(scrollMod)
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-        // Ряд навигации (появляется последним в волне снизу вверх)
-        MenuWaveRevealRow(bottomOrder = navWave, animationsEnabled = animationsEnabled) {
-            NaturalBlurSurface(
-                shape = EwShapes.Pill,
-                elevation = NaturalBlurElevation.Nested,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
+        val primaryContent: @Composable () -> Unit = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DockMenuIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        cd = stringResource(R.string.back_cd),
-                        enabled = tab.canGoBack,
-                        onClick = {
-                            tick()
-                            onBack()
-                            onDismiss()
-                        },
-                    )
-                    DockMenuIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                        cd = stringResource(R.string.forward_cd),
-                        enabled = tab.canGoForward,
-                        onClick = {
-                            tick()
-                            onForward()
-                            onDismiss()
-                        },
-                    )
-                    DockMenuIconButton(
-                        icon = if (tab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                        cd = if (tab.isLoading) stringResource(R.string.stop_cd) else stringResource(R.string.reload_cd),
-                        enabled = !tab.isHome,
-                        onClick = {
-                            tick()
-                            onReloadOrStop()
-                            onDismiss()
-                        },
-                    )
-                    DockMenuIconButton(
-                        icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                        cd = if (isBookmarked) stringResource(R.string.bookmark_remove) else stringResource(R.string.bookmark_add),
-                        enabled = !tab.isHome,
-                        iconScale = bookmarkBounce.value,
-                        animateIcon = true,
-                        onClick = {
-                            tick()
-                            if (animationsEnabled) {
-                                scope.launch {
-                                    bookmarkBounce.snapTo(0.72f)
-                                    bookmarkBounce.animateTo(1f, EwMotion.BounceSpringFloat)
-                                }
-                            }
-                            onToggleBookmark()
-                        },
-                    )
-                    DockMenuIconButton(
-                        icon = Icons.Rounded.Home,
-                        cd = stringResource(R.string.home_cd),
-                        enabled = true,
-                        onClick = {
-                            tick()
-                            onHome()
-                        },
-                    )
+                // Ряд навигации (появляется последним в волне снизу вверх)
+                MenuWaveRevealRow(bottomOrder = navWave, animationsEnabled = animationsEnabled) {
+                    NaturalBlurSurface(
+                        shape = EwShapes.Pill,
+                        elevation = NaturalBlurElevation.Nested,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            DockMenuIconButton(
+                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                cd = stringResource(R.string.back_cd),
+                                enabled = tab.canGoBack,
+                                onClick = {
+                                    tick()
+                                    onBack()
+                                    onDismiss()
+                                },
+                            )
+                            DockMenuIconButton(
+                                icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                                cd = stringResource(R.string.forward_cd),
+                                enabled = tab.canGoForward,
+                                onClick = {
+                                    tick()
+                                    onForward()
+                                    onDismiss()
+                                },
+                            )
+                            DockMenuIconButton(
+                                icon = if (tab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                                cd = if (tab.isLoading) stringResource(R.string.stop_cd) else stringResource(R.string.reload_cd),
+                                enabled = !tab.isHome,
+                                onClick = {
+                                    tick()
+                                    onReloadOrStop()
+                                    onDismiss()
+                                },
+                            )
+                            DockMenuIconButton(
+                                icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                cd = if (isBookmarked) stringResource(R.string.bookmark_remove) else stringResource(R.string.bookmark_add),
+                                enabled = !tab.isHome,
+                                iconScale = bookmarkBounce.value,
+                                animateIcon = true,
+                                onClick = {
+                                    tick()
+                                    if (animationsEnabled) {
+                                        scope.launch {
+                                            bookmarkBounce.snapTo(0.72f)
+                                            bookmarkBounce.animateTo(1f, EwMotion.BounceSpringFloat)
+                                        }
+                                    }
+                                    onToggleBookmark()
+                                    Toast.makeText(
+                                        context,
+                                        if (isBookmarked) bookmarkRemovedMsg else bookmarkAddedMsg,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                            )
+                            DockMenuIconButton(
+                                icon = Icons.Rounded.Home,
+                                cd = stringResource(R.string.home_cd),
+                                enabled = true,
+                                onClick = {
+                                    tick()
+                                    onHome()
+                                },
+                            )
+                        }
+                    }
                 }
-            }
-        }
 
-        // Основные разделы (3 чистые плитки)
-        MenuWaveRevealRow(bottomOrder = hubsWave, animationsEnabled = animationsEnabled) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DockMenuActionTile(
-                    icon = Icons.Rounded.Add,
-                    label = stringResource(R.string.new_tab),
-                    onClick = {
-                        tick()
-                        onNewTab()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                DockMenuActionTile(
-                    icon = Icons.Rounded.Bookmark,
-                    label = stringResource(R.string.bookmarks_title),
-                    onClick = {
-                        tick()
-                        onOpenBookmarks()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                DockMenuActionTile(
-                    icon = Icons.Rounded.History,
-                    label = stringResource(R.string.history_title),
-                    onClick = {
-                        tick()
-                        onOpenHistory()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
+                // Основные разделы (3 чистые плитки)
+                MenuWaveRevealRow(bottomOrder = hubsWave, animationsEnabled = animationsEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DockMenuActionTile(
+                            icon = Icons.Rounded.Add,
+                            label = stringResource(R.string.new_tab),
+                            onClick = {
+                                tick()
+                                onNewTab()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        DockMenuActionTile(
+                            icon = Icons.Rounded.Bookmark,
+                            label = stringResource(R.string.bookmarks_title),
+                            onClick = {
+                                tick()
+                                onOpenBookmarks()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        DockMenuActionTile(
+                            icon = Icons.Rounded.History,
+                            label = stringResource(R.string.history_title),
+                            onClick = {
+                                tick()
+                                onOpenHistory()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
 
-        // Инструменты (3 чистые плитки)
-        MenuWaveRevealRow(bottomOrder = toolsWave, animationsEnabled = animationsEnabled) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DockMenuActionTile(
-                    icon = Icons.Rounded.Download,
-                    label = stringResource(R.string.downloads_title),
-                    onClick = {
-                        tick()
-                        onOpenDownloads()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("menu_downloads_tile"),
-                )
-                DockMenuActionTile(
-                    icon = Icons.Rounded.Translate,
-                    label = if (tab.isTranslated) {
-                        stringResource(R.string.translate_original)
-                    } else {
-                        stringResource(R.string.translate_title)
-                    },
-                    enabled = !tab.isHome,
-                    onClick = {
-                        tick()
-                        onTranslatePage()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("menu_translate_tile"),
-                )
-                DockMenuActionTile(
-                    icon = Icons.Rounded.Settings,
-                    label = stringResource(R.string.settings_title),
-                    onClick = {
-                        tick()
-                        onOpenSettings()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("menu_settings_tile"),
-                )
-            }
-        }
+                // Инструменты (3 чистые плитки)
+                MenuWaveRevealRow(bottomOrder = toolsWave, animationsEnabled = animationsEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DockMenuActionTile(
+                            icon = Icons.Rounded.Download,
+                            label = stringResource(R.string.downloads_title),
+                            onClick = {
+                                tick()
+                                onOpenDownloads()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_downloads_tile"),
+                        )
+                        DockMenuActionTile(
+                            icon = Icons.Rounded.Translate,
+                            label = if (tab.isTranslated) {
+                                stringResource(R.string.translate_original)
+                            } else {
+                                stringResource(R.string.translate_title)
+                            },
+                            enabled = !tab.isHome,
+                            onClick = {
+                                tick()
+                                onTranslatePage()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_translate_tile"),
+                        )
+                        DockMenuActionTile(
+                            icon = Icons.Rounded.Settings,
+                            label = stringResource(R.string.settings_title),
+                            onClick = {
+                                tick()
+                                onOpenSettings()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_settings_tile"),
+                        )
+                    }
+                }
 
-        MenuWaveRevealRow(bottomOrder = toolsWave, animationsEnabled = animationsEnabled) {
-            DockMenuCompactActionPill(
-                icon = Icons.Rounded.Group,
-                label = stringResource(R.string.groups_title),
-                onClick = {
-                    tick()
-                    onOpenGroups()
-                    onDismiss()
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("menu_groups_tile"),
-            )
-        }
-
-        // Действия текущей страницы (только на сайтах, по 2 удобные кнопки в ряд)
-        if (!tab.isHome) {
-            MenuWaveRevealRow(bottomOrder = pageModeWave, animationsEnabled = animationsEnabled) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                MenuWaveRevealRow(bottomOrder = toolsWave, animationsEnabled = animationsEnabled) {
                     DockMenuCompactActionPill(
-                        icon = Icons.Rounded.PushPin,
-                        label = if (tab.isPinned) {
-                            stringResource(R.string.unpin_tab)
-                        } else {
-                            stringResource(R.string.pin_tab)
-                        },
-                        highlighted = tab.isPinned,
+                        icon = Icons.Rounded.Group,
+                        label = stringResource(R.string.groups_title),
                         onClick = {
                             tick()
-                            onTogglePinTab()
+                            onOpenGroups()
+                            onDismiss()
                         },
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("menu_pin_tab_tile"),
-                    )
-                    DockMenuCompactActionPill(
-                        icon = if (tab.isDesktopMode) Icons.Rounded.PhoneAndroid else Icons.Rounded.DesktopWindows,
-                        label = if (tab.isDesktopMode) {
-                            stringResource(R.string.mobile_mode)
-                        } else {
-                            stringResource(R.string.desktop_mode)
-                        },
-                        onClick = {
-                            tick()
-                            onToggleDesktopMode()
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f),
+                            .fillMaxWidth()
+                            .testTag("menu_groups_tile"),
                     )
                 }
             }
+        }
 
-            MenuWaveRevealRow(bottomOrder = pageShareWave, animationsEnabled = animationsEnabled) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DockMenuCompactActionPill(
-                        icon = Icons.Rounded.ContentCopy,
-                        label = stringResource(R.string.copy_link),
-                        onClick = {
-                            tick()
-                            copyUrlToClipboard(context, tab.url)
-                            Toast.makeText(context, copiedMsg, Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    DockMenuCompactActionPill(
-                        icon = Icons.Rounded.Share,
-                        label = stringResource(R.string.share_cd),
-                        onClick = {
-                            tick()
-                            sharePageUrl(context, tab.url, tab.title)
-                            onDismiss()
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
+        val secondaryContent: @Composable () -> Unit = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Действия текущей страницы (только на сайтах, по 2 удобные кнопки в ряд)
+                if (!tab.isHome) {
+                    MenuWaveRevealRow(bottomOrder = pageModeWave, animationsEnabled = animationsEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DockMenuCompactActionPill(
+                                icon = Icons.Rounded.PushPin,
+                                label = if (tab.isPinned) {
+                                    stringResource(R.string.unpin_tab)
+                                } else {
+                                    stringResource(R.string.pin_tab)
+                                },
+                                highlighted = tab.isPinned,
+                                onClick = {
+                                    tick()
+                                    onTogglePinTab()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("menu_pin_tab_tile"),
+                            )
+                            DockMenuCompactActionPill(
+                                icon = if (tab.isDesktopMode) Icons.Rounded.PhoneAndroid else Icons.Rounded.DesktopWindows,
+                                label = if (tab.isDesktopMode) {
+                                    stringResource(R.string.mobile_mode)
+                                } else {
+                                    stringResource(R.string.desktop_mode)
+                                },
+                                onClick = {
+                                    tick()
+                                    onToggleDesktopMode()
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    MenuWaveRevealRow(bottomOrder = pageShareWave, animationsEnabled = animationsEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DockMenuCompactActionPill(
+                                icon = Icons.Rounded.ContentCopy,
+                                label = stringResource(R.string.copy_link),
+                                onClick = {
+                                    tick()
+                                    copyUrlToClipboard(context, tab.url)
+                                    Toast.makeText(context, copiedMsg, Toast.LENGTH_SHORT).show()
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            DockMenuCompactActionPill(
+                                icon = Icons.Rounded.Share,
+                                label = stringResource(R.string.share_cd),
+                                onClick = {
+                                    tick()
+                                    sharePageUrl(context, tab.url, tab.title)
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    // Компактные правила защиты для текущего сайта (Реклама, Трекеры, HTTPS, JS, Cookie)
+                    val siteDomain = remember(tab.url) {
+                        com.example.core.security.BrowserSecurity.extractRegistrableDomain(tab.url).orEmpty()
+                    }
+                    if (siteDomain.isNotBlank()) {
+                        val sitePolicy = sitePolicies[siteDomain] ?: com.example.core.model.SiteSecurityPolicy()
+                        val siteHttps = sitePolicy.httpsOnlyOverride ?: settings.httpsOnlyMode
+                        val siteJs = sitePolicy.javaScriptEnabledOverride ?: settings.javaScriptEnabled
+                        val siteAds = sitePolicy.blockAdsOverride ?: settings.blockAds
+                        val siteTrackers = sitePolicy.blockTrackersOverride ?: settings.blockTrackers
+                        val site3pCookies = if (sitePolicy.permissionsRevoked) false else (sitePolicy.thirdPartyCookiesOverride ?: settings.thirdPartyCookies)
+
+                        MenuWaveRevealRow(bottomOrder = pageShareWave, animationsEnabled = animationsEnabled) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = when {
+                                        sitePolicy.permissionsRevoked -> "$siteDomain · права отозваны"
+                                        blockedAdsCount > 0 -> stringResource(
+                                            R.string.blocked_ads_shield_label,
+                                            siteDomain,
+                                            blockedAdsCount,
+                                        )
+                                        else -> "Щит: $siteDomain"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sitePolicy.permissionsRevoked) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(start = 6.dp),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    DockSelectorPill(
+                                        label = "Реклама",
+                                        selected = siteAds,
+                                        onClick = {
+                                            tick()
+                                            onUpdateSitePolicy(siteDomain) { it.copy(blockAdsOverride = !siteAds) }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("site_shield_ads"),
+                                    )
+                                    DockSelectorPill(
+                                        label = "Трекеры",
+                                        selected = siteTrackers,
+                                        onClick = {
+                                            tick()
+                                            onUpdateSitePolicy(siteDomain) { it.copy(blockTrackersOverride = !siteTrackers) }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("site_shield_trackers"),
+                                    )
+                                    DockSelectorPill(
+                                        label = "HTTPS",
+                                        selected = siteHttps,
+                                        onClick = {
+                                            tick()
+                                            onUpdateSitePolicy(siteDomain) { it.copy(httpsOnlyOverride = !siteHttps) }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("site_shield_https"),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    DockSelectorPill(
+                                        label = if (siteJs) "JS: Вкл" else "JS: Выкл",
+                                        selected = siteJs,
+                                        onClick = {
+                                            tick()
+                                            onUpdateSitePolicy(siteDomain) { it.copy(javaScriptEnabledOverride = !siteJs) }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("site_shield_js"),
+                                    )
+                                    DockSelectorPill(
+                                        label = if (site3pCookies) "3P Cookie: Вкл" else "3P Cookie: Нет",
+                                        selected = !site3pCookies,
+                                        onClick = {
+                                            tick()
+                                            onUpdateSitePolicy(siteDomain) {
+                                                it.copy(
+                                                    thirdPartyCookiesOverride = !site3pCookies,
+                                                    permissionsRevoked = false,
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("site_shield_cookies"),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-            }
 
-            // Компактные правила защиты для текущего сайта (HTTPS, JS, Трекеры, сброс прав)
-            val siteDomain = remember(tab.url) {
-                com.example.core.security.BrowserSecurity.extractRegistrableDomain(tab.url).orEmpty()
-            }
-            if (siteDomain.isNotBlank()) {
-                val sitePolicy = sitePolicies[siteDomain] ?: com.example.core.model.SiteSecurityPolicy()
-                val siteHttps = sitePolicy.httpsOnlyOverride ?: settings.httpsOnlyMode
-                val siteJs = sitePolicy.javaScriptEnabledOverride ?: settings.javaScriptEnabled
-                val siteAds = sitePolicy.blockAdsOverride ?: settings.blockAds
-                val siteTrackers = sitePolicy.blockTrackersOverride ?: settings.blockTrackers
-                val site3pCookies = if (sitePolicy.permissionsRevoked) false else (sitePolicy.thirdPartyCookiesOverride ?: settings.thirdPartyCookies)
-
-                MenuWaveRevealRow(bottomOrder = pageShareWave, animationsEnabled = animationsEnabled) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Выбор темы
+                MenuWaveRevealRow(bottomOrder = themeWave, animationsEnabled = animationsEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (sitePolicy.permissionsRevoked) {
-                                "$siteDomain · права отозваны"
-                            } else {
-                                "Щит: $siteDomain"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (sitePolicy.permissionsRevoked) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            text = stringResource(R.string.theme_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 6.dp),
                         )
                         Row(
@@ -443,148 +539,96 @@ fun MenuPanelContent(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             DockSelectorPill(
-                                label = "Реклама",
-                                selected = siteAds,
+                                label = stringResource(R.string.theme_system),
+                                selected = themeMode == ThemeMode.SYSTEM,
                                 onClick = {
                                     tick()
-                                    onUpdateSitePolicy(siteDomain) { it.copy(blockAdsOverride = !siteAds) }
+                                    onSelectTheme(ThemeMode.SYSTEM)
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("site_shield_ads"),
+                                modifier = Modifier.weight(1f),
                             )
                             DockSelectorPill(
-                                label = "Трекеры",
-                                selected = siteTrackers,
+                                label = stringResource(R.string.theme_light),
+                                selected = themeMode == ThemeMode.LIGHT,
                                 onClick = {
                                     tick()
-                                    onUpdateSitePolicy(siteDomain) { it.copy(blockTrackersOverride = !siteTrackers) }
+                                    onSelectTheme(ThemeMode.LIGHT)
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("site_shield_trackers"),
+                                modifier = Modifier.weight(1f),
                             )
                             DockSelectorPill(
-                                label = "HTTPS",
-                                selected = siteHttps,
+                                label = stringResource(R.string.theme_dark),
+                                selected = themeMode == ThemeMode.DARK,
                                 onClick = {
                                     tick()
-                                    onUpdateSitePolicy(siteDomain) { it.copy(httpsOnlyOverride = !siteHttps) }
+                                    onSelectTheme(ThemeMode.DARK)
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("site_shield_https"),
+                                modifier = Modifier.weight(1f),
                             )
                         }
+                    }
+                }
+
+                // Выбор поисковой системы (самый нижний ряд — появляется первым!)
+                MenuWaveRevealRow(bottomOrder = engineWave, animationsEnabled = animationsEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.search_engine_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            DockSelectorPill(
-                                label = if (siteJs) "JS: Вкл" else "JS: Выкл",
-                                selected = siteJs,
-                                onClick = {
-                                    tick()
-                                    onUpdateSitePolicy(siteDomain) { it.copy(javaScriptEnabledOverride = !siteJs) }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("site_shield_js"),
-                            )
-                            DockSelectorPill(
-                                label = if (site3pCookies) "3P Cookie: Вкл" else "3P Cookie: Нет",
-                                selected = !site3pCookies,
-                                onClick = {
-                                    tick()
-                                    onUpdateSitePolicy(siteDomain) {
-                                        it.copy(
-                                            thirdPartyCookiesOverride = !site3pCookies,
-                                            permissionsRevoked = false,
-                                        )
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("site_shield_cookies"),
-                            )
+                            SearchEngine.entries.forEach { engine ->
+                                DockSelectorPill(
+                                    label = engine.displayName,
+                                    selected = engine == searchEngine,
+                                    onClick = {
+                                        tick()
+                                        onSelectSearchEngine(engine)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Выбор темы
-        MenuWaveRevealRow(bottomOrder = themeWave, animationsEnabled = animationsEnabled) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = stringResource(R.string.theme_label),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 6.dp),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    DockSelectorPill(
-                        label = stringResource(R.string.theme_system),
-                        selected = themeMode == ThemeMode.SYSTEM,
-                        onClick = {
-                            tick()
-                            onSelectTheme(ThemeMode.SYSTEM)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    DockSelectorPill(
-                        label = stringResource(R.string.theme_light),
-                        selected = themeMode == ThemeMode.LIGHT,
-                        onClick = {
-                            tick()
-                            onSelectTheme(ThemeMode.LIGHT)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    DockSelectorPill(
-                        label = stringResource(R.string.theme_dark),
-                        selected = themeMode == ThemeMode.DARK,
-                        onClick = {
-                            tick()
-                            onSelectTheme(ThemeMode.DARK)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+        if (isLandscapeMenu) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Box(modifier = Modifier.weight(1f)) { primaryContent() }
+                Box(modifier = Modifier.weight(1f)) { secondaryContent() }
+            }
+        } else {
+            val needsScroll = maxHeight < minContentHeight
+            val scrollMod = if (needsScroll) {
+                Modifier.verticalScroll(rememberScrollState())
+            } else {
+                Modifier
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(scrollMod)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                primaryContent()
+                secondaryContent()
             }
         }
-
-        // Выбор поисковой системы (самый нижний ряд — появляется первым!)
-        MenuWaveRevealRow(bottomOrder = engineWave, animationsEnabled = animationsEnabled) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = stringResource(R.string.search_engine_label),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 6.dp),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SearchEngine.entries.forEach { engine ->
-                        DockSelectorPill(
-                            label = engine.displayName,
-                            selected = engine == searchEngine,
-                            onClick = {
-                                tick()
-                                onSelectSearchEngine(engine)
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-        }
-    }
     }
 }
 

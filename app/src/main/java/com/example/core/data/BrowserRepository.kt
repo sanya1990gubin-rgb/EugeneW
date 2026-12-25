@@ -4,9 +4,11 @@ import com.example.core.model.BookmarkItem
 import com.example.core.model.DownloadItem
 import com.example.core.model.HistoryItem
 import com.example.core.security.KeystoreVault
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 /**
  * Encrypts sensitive URLs, titles, and download file names at rest using
@@ -78,27 +80,50 @@ class BrowserRepository(private val dao: BrowserDao) {
         dao.clearHistory()
     }
 
-    suspend fun addBookmark(url: String, title: String) {
-        if (url.isBlank()) return
+    suspend fun addBookmark(url: String, title: String) = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank() || cleanUrl.startsWith("about:", ignoreCase = true)) return@withContext
+        val targetNorm = normalizeBookmarkUrl(cleanUrl)
         val existing = dao.observeBookmarks().first()
-        existing.filter { KeystoreVault.decrypt(it.url) == url }
-            .forEach { dao.deleteBookmarkById(it.id) }
+        existing.filter { entity ->
+            val decrypted = KeystoreVault.decrypt(entity.url)
+            decrypted.isBlank() && KeystoreVault.isEncrypted(entity.url) ||
+                (decrypted.isNotBlank() && normalizeBookmarkUrl(decrypted) == targetNorm)
+        }.forEach { dao.deleteBookmarkById(it.id) }
         dao.insertBookmark(
             BookmarkEntity(
-                url = KeystoreVault.encrypt(url),
-                title = KeystoreVault.encrypt(title.ifBlank { url }),
+                url = KeystoreVault.encrypt(cleanUrl),
+                title = KeystoreVault.encrypt(title.trim().ifBlank { cleanUrl }),
                 createdAt = System.currentTimeMillis(),
             ),
         )
     }
 
-    suspend fun removeBookmark(url: String) {
+    suspend fun removeBookmark(url: String) = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return@withContext
+        val targetNorm = normalizeBookmarkUrl(cleanUrl)
         val existing = dao.observeBookmarks().first()
-        val matches = existing.filter { KeystoreVault.decrypt(it.url) == url }
+        val matches = existing.filter { entity ->
+            val decrypted = KeystoreVault.decrypt(entity.url)
+            decrypted.isNotBlank() && normalizeBookmarkUrl(decrypted) == targetNorm
+        }
         if (matches.isEmpty()) {
-            dao.deleteBookmarkByUrl(url)
+            dao.deleteBookmarkByUrl(cleanUrl)
         } else {
             matches.forEach { dao.deleteBookmarkById(it.id) }
+        }
+    }
+
+    companion object {
+        fun normalizeBookmarkUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            return if (trimmed.endsWith("/") && trimmed.count { it == '/' } <= 3) {
+                trimmed.trimEnd('/')
+            } else {
+                trimmed
+            }
         }
     }
 

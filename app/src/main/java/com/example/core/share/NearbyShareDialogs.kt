@@ -12,13 +12,17 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -81,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -119,33 +124,40 @@ fun QrCodeShareDialog(
     url: String?,
     onOpenNearbyShare: (NearbyShareTab) -> Unit,
     onDismiss: () -> Unit,
+    backdropSnapshot: ImageBitmap? = null,
 ) {
-    if (url.isNullOrBlank()) return
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var stripTrackers by remember(url) { mutableStateOf(true) }
-    val effectiveUrl = remember(url, stripTrackers) {
-        if (stripTrackers) BrowserSecurity.stripTrackingParams(url) else url.trim()
-    }
-    var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(effectiveUrl) {
-        qrBitmap = withContext(Dispatchers.Default) {
-            QrCodeGenerator.generateQrBitmap(effectiveUrl, sizePx = 760)
-        }
-    }
-
-    val host = remember(effectiveUrl) {
-        BrowserSecurity.formatSafeDisplayHost(effectiveUrl).ifBlank { effectiveUrl.take(40) }
-    }
+    var lastUrl by remember { mutableStateOf(url.orEmpty()) }
+    if (!url.isNullOrBlank()) lastUrl = url
+    val displayUrl = lastUrl
+    val isVisible = !url.isNullOrBlank()
 
     FrostedOverlayDialog(
-        visible = !url.isNullOrBlank(),
+        visible = isVisible,
         onDismiss = onDismiss,
         maxWidth = 420.dp,
         cornerRadius = 28.dp,
+        backdropSnapshot = backdropSnapshot,
         testTag = "qr_share_dialog",
     ) {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        var stripTrackers by remember(displayUrl) { mutableStateOf(true) }
+        val effectiveUrl = remember(displayUrl, stripTrackers) {
+            if (stripTrackers) BrowserSecurity.stripTrackingParams(displayUrl) else displayUrl.trim()
+        }
+        var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+        LaunchedEffect(effectiveUrl) {
+            if (effectiveUrl.isNotBlank()) {
+                qrBitmap = withContext(Dispatchers.Default) {
+                    QrCodeGenerator.generateQrBitmap(effectiveUrl, sizePx = 760)
+                }
+            }
+        }
+
+        val host = remember(effectiveUrl) {
+            BrowserSecurity.formatSafeDisplayHost(effectiveUrl).ifBlank { effectiveUrl.take(40) }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -315,125 +327,125 @@ fun NearbyShareSheetDialog(
     httpsOnly: Boolean,
     onUrlReceived: (url: String, via: String) -> Unit,
     onDismiss: () -> Unit,
+    backdropSnapshot: ImageBitmap? = null,
 ) {
-    if (!visible) return
-    val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
-    val btManager = remember(context) { BluetoothNearbyShareManager(context) }
-    val peers by btManager.peers.collectAsStateWithLifecycle()
-    val isScanning by btManager.isScanning.collectAsStateWithLifecycle()
-    val isListening by btManager.isListening.collectAsStateWithLifecycle()
-    val isBtEnabled by btManager.isEnabled.collectAsStateWithLifecycle()
-    val btLastError by btManager.lastError.collectAsStateWithLifecycle()
-
-    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
-    var hasBtPerm by remember { mutableStateOf(btManager.hasCorePermissions()) }
-    var statusText by remember { mutableStateOf<String?>(null) }
-    var sendingAddress by remember { mutableStateOf<String?>(null) }
-    var nfcServedCount by remember { mutableIntStateOf(0) }
-    val nfcCap = remember(context, selectedTab) { NfcNearbyHelper.getCapability(context) }
-
-    val cleanUrl = remember(urlToSend) { BrowserSecurity.stripTrackingParams(urlToSend) }
-
-    val btPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    FrostedOverlayDialog(
+        visible = visible,
+        onDismiss = onDismiss,
+        maxWidth = 460.dp,
+        cornerRadius = 28.dp,
+        backdropSnapshot = backdropSnapshot,
+        testTag = "nearby_share_dialog",
     ) {
-        hasBtPerm = btManager.hasCorePermissions()
-        btManager.refreshState()
-        if (!hasBtPerm) {
-            statusText = "Без разрешений «Устройства поблизости» Bluetooth-передача недоступна."
-        } else {
-            statusText = null
-        }
-    }
+        val context = LocalContext.current
+        val activity = remember(context) { context.findActivity() }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val scope = rememberCoroutineScope()
+        val btManager = remember(context) { BluetoothNearbyShareManager(context) }
+        val peers by btManager.peers.collectAsStateWithLifecycle()
+        val isScanning by btManager.isScanning.collectAsStateWithLifecycle()
+        val isListening by btManager.isListening.collectAsStateWithLifecycle()
+        val isBtEnabled by btManager.isEnabled.collectAsStateWithLifecycle()
+        val btLastError by btManager.lastError.collectAsStateWithLifecycle()
 
-    val enableBtLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) {
-        btManager.refreshState()
-        if (!btManager.isBluetoothEnabled()) {
-            statusText = "Bluetooth остался выключен. Включите его в шторке или настройках."
-        }
-    }
+        var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
+        var hasBtPerm by remember { mutableStateOf(btManager.hasCorePermissions()) }
+        var statusText by remember { mutableStateOf<String?>(null) }
+        var sendingAddress by remember { mutableStateOf<String?>(null) }
+        var nfcServedCount by remember { mutableIntStateOf(0) }
+        val nfcCap = remember(context, selectedTab) { NfcNearbyHelper.getCapability(context) }
 
-    // Refresh Bluetooth state & permissions whenever returning from system dialogs/settings
-    DisposableEffect(lifecycleOwner, btManager) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasBtPerm = btManager.hasCorePermissions()
-                btManager.refreshState()
+        val cleanUrl = remember(urlToSend) { BrowserSecurity.stripTrackingParams(urlToSend) }
+
+        val btPermLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestMultiplePermissions(),
+        ) {
+            hasBtPerm = btManager.hasCorePermissions()
+            btManager.refreshState()
+            if (!hasBtPerm) {
+                statusText = "Без разрешений «Устройства поблизости» Bluetooth-передача недоступна."
+            } else {
+                statusText = null
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
 
-    // Lifecycle cleanup
-    DisposableEffect(Unit) {
-        onDispose {
+        val enableBtLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult(),
+        ) {
+            btManager.refreshState()
+            if (!btManager.isBluetoothEnabled()) {
+                statusText = "Bluetooth остался выключен. Включите его в шторке или настройках."
+            }
+        }
+
+        // Refresh Bluetooth state & permissions whenever returning from system dialogs/settings
+        DisposableEffect(lifecycleOwner, btManager) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    hasBtPerm = btManager.hasCorePermissions()
+                    btManager.refreshState()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+
+        // Lifecycle cleanup
+        DisposableEffect(Unit) {
+            onDispose {
+                NfcShareState.stopBroadcasting()
+                activity?.let { NfcNearbyHelper.disableReaderMode(it) }
+                btManager.release()
+            }
+        }
+
+        // Manage active mode cleanly per tab; cancelling this LaunchedEffect stops RFCOMM server automatically
+        LaunchedEffect(selectedTab, cleanUrl, hasBtPerm, isBtEnabled) {
+            statusText = null
+            btManager.clearError()
             NfcShareState.stopBroadcasting()
             activity?.let { NfcNearbyHelper.disableReaderMode(it) }
-            btManager.release()
-        }
-    }
+            btManager.stopDiscovery()
+            btManager.stopListening()
 
-    // Manage active mode cleanly per tab; cancelling this LaunchedEffect stops RFCOMM server automatically
-    LaunchedEffect(selectedTab, cleanUrl, hasBtPerm, isBtEnabled) {
-        statusText = null
-        btManager.clearError()
-        NfcShareState.stopBroadcasting()
-        activity?.let { NfcNearbyHelper.disableReaderMode(it) }
-        btManager.stopDiscovery()
-        btManager.stopListening()
-
-        when (selectedTab) {
-            NearbyShareTab.BLUETOOTH -> {
-                if (hasBtPerm && isBtEnabled) {
-                    delay(220L) // Let adapter finish STATE_TURNING_ON on HyperOS/MIUI
-                    btManager.loadBondedDevices()
-                }
-            }
-            NearbyShareTab.NFC -> {
-                if (nfcCap.hasNfcHardware && nfcCap.hasHceSupport && nfcCap.isEnabled && cleanUrl.isNotBlank()) {
-                    nfcServedCount = 0
-                    NfcShareState.onTagServedListener = {
-                        nfcServedCount = NfcShareState.readCount.get()
-                    }
-                    NfcShareState.startBroadcasting(cleanUrl)
-                }
-            }
-            NearbyShareTab.RECEIVE -> {
-                if (activity != null && nfcCap.hasNfcHardware && nfcCap.isEnabled) {
-                    NfcNearbyHelper.enableReaderMode(activity) { received ->
-                        onUrlReceived(received, "NFC")
+            when (selectedTab) {
+                NearbyShareTab.BLUETOOTH -> {
+                    if (hasBtPerm && isBtEnabled) {
+                        delay(220L) // Let adapter finish STATE_TURNING_ON on HyperOS/MIUI
+                        btManager.loadBondedDevices()
                     }
                 }
-                if (hasBtPerm && isBtEnabled) {
-                    delay(220L)
-                    btManager.listenForIncomingUrl(httpsOnly = httpsOnly) { received ->
-                        val uiActivity = activity
-                        if (uiActivity != null && !uiActivity.isFinishing && !uiActivity.isDestroyed) {
-                            uiActivity.runOnUiThread {
-                                onUrlReceived(received, "Bluetooth")
+                NearbyShareTab.NFC -> {
+                    if (nfcCap.hasNfcHardware && nfcCap.hasHceSupport && nfcCap.isEnabled && cleanUrl.isNotBlank()) {
+                        nfcServedCount = 0
+                        NfcShareState.onTagServedListener = {
+                            nfcServedCount = NfcShareState.readCount.get()
+                        }
+                        NfcShareState.startBroadcasting(cleanUrl)
+                    }
+                }
+                NearbyShareTab.RECEIVE -> {
+                    if (activity != null && nfcCap.hasNfcHardware && nfcCap.isEnabled) {
+                        NfcNearbyHelper.enableReaderMode(activity) { received ->
+                            onUrlReceived(received, "NFC")
+                        }
+                    }
+                    if (hasBtPerm && isBtEnabled) {
+                        delay(220L)
+                        btManager.listenForIncomingUrl(httpsOnly = httpsOnly) { received ->
+                            val uiActivity = activity
+                            if (uiActivity != null && !uiActivity.isFinishing && !uiActivity.isDestroyed) {
+                                uiActivity.runOnUiThread {
+                                    onUrlReceived(received, "Bluetooth")
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
-
-    FrostedOverlayDialog(
-        visible = visible,
-        onDismiss = onDismiss,
-        maxWidth = 460.dp,
-        cornerRadius = 28.dp,
-        testTag = "nearby_share_dialog",
-    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -551,7 +563,19 @@ fun NearbyShareSheetDialog(
                 }
             }
 
-                when (selectedTab) {
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        (fadeIn(EwMotion.enterTween(220)) + scaleIn(initialScale = 0.96f, animationSpec = EwMotion.enterTween(240)))
+                            .togetherWith(fadeOut(EwMotion.exitTween(130)) + scaleOut(targetScale = 0.97f, animationSpec = EwMotion.exitTween(130)))
+                    },
+                    label = "nearby_tab_content",
+                ) { activeTab ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        when (activeTab) {
                     NearbyShareTab.BLUETOOTH -> {
                         when {
                             !btManager.isBluetoothAvailable() -> {
@@ -901,6 +925,8 @@ fun NearbyShareSheetDialog(
                             }
                         }
                     }
+                    }
+                    }
                 }
         }
     }
@@ -915,14 +941,14 @@ private fun PulseWaveBeacon(
     val p1 by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(EwMotion.enterTween(1650), RepeatMode.Restart),
         label = "pulse_1",
     )
     val p2 by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            tween(1500, delayMillis = 750, easing = LinearEasing),
+            EwMotion.enterTween(1650, delayMillis = 820),
             RepeatMode.Restart,
         ),
         label = "pulse_2",
@@ -969,21 +995,31 @@ fun ReceivedNearbyUrlDialog(
     viaChannel: String,
     onOpen: (String) -> Unit,
     onDismiss: () -> Unit,
+    backdropSnapshot: ImageBitmap? = null,
 ) {
-    if (url.isNullOrBlank()) return
-    val context = LocalContext.current
-    val spoofWarning = remember(url) { BrowserSecurity.detectSpoofWarning(url) }
-    val displayHost = remember(url) {
-        BrowserSecurity.formatSafeDisplayHost(url).ifBlank { url }
+    var lastUrl by remember { mutableStateOf(url.orEmpty()) }
+    var lastChannel by remember { mutableStateOf(viaChannel) }
+    if (!url.isNullOrBlank()) {
+        lastUrl = url
+        lastChannel = viaChannel
     }
+    val isVisible = !url.isNullOrBlank()
+    val shownUrl = lastUrl
+    val shownChannel = lastChannel
 
     FrostedOverlayDialog(
-        visible = !url.isNullOrBlank(),
+        visible = isVisible,
         onDismiss = onDismiss,
         maxWidth = 420.dp,
         cornerRadius = 28.dp,
+        backdropSnapshot = backdropSnapshot,
         testTag = "received_url_dialog",
     ) {
+        val context = LocalContext.current
+        val spoofWarning = remember(shownUrl) { BrowserSecurity.detectSpoofWarning(shownUrl) }
+        val displayHost = remember(shownUrl) {
+            BrowserSecurity.formatSafeDisplayHost(shownUrl).ifBlank { shownUrl }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1013,7 +1049,7 @@ fun ReceivedNearbyUrlDialog(
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    text = "Получена ссылка ($viaChannel)",
+                    text = "Получена ссылка ($shownChannel)",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     modifier = Modifier.weight(1f),
                 )
@@ -1023,7 +1059,7 @@ fun ReceivedNearbyUrlDialog(
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
             )
             Text(
-                text = url,
+                text = shownUrl,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,
@@ -1050,7 +1086,7 @@ fun ReceivedNearbyUrlDialog(
                 TextButton(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("url", url))
+                        cm?.setPrimaryClip(ClipData.newPlainText("url", shownUrl))
                         Toast.makeText(context, context.getString(R.string.link_copied), Toast.LENGTH_SHORT).show()
                         onDismiss()
                     },
@@ -1062,7 +1098,7 @@ fun ReceivedNearbyUrlDialog(
                 }
                 Spacer(Modifier.width(6.dp))
                 Button(
-                    onClick = { onOpen(url) },
+                    onClick = { onOpen(shownUrl) },
                     modifier = Modifier.testTag("received_url_open_button"),
                 ) {
                     Text(stringResource(R.string.external_intent_open))

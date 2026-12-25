@@ -28,20 +28,28 @@ object AdBlockerEngine {
         "an.yandex.ru",
         "yandexadexchange.net",
         "ads.yandex.ru",
+        "yabs.yandex.ru",
+        "bs.yandex.ru",
         "yastatic.net/partner-code",
         "adfox.ru",
         "banners.adfox.ru",
         "ads.vk.com",
         "target.my.com",
+        "ad.mail.ru",
+        "r.mail.ru",
         "r.mradx.net",
         "top-fwz1.mail.ru",
+        "relap.io",
         "mgid.com",
         "marketgid.com",
         "teasernet.com",
         "redtram.com",
+        "redtram.ru",
         "directadvert.ru",
         "lentainform.com",
         "smi2.ru",
+        "smi2.net",
+        "smi24.net",
         "advmaker.net",
         "bodyclick.ru",
         "luxup.ru",
@@ -49,11 +57,37 @@ object AdBlockerEngine {
         "trafmag.com",
         "bannerbank.ru",
         "adriver.ru",
+        "mediasniper.ru",
+        "betweenx.com",
+        "hybrid.ai",
+        "otm-r.com",
+        "buzzoola.com",
+        "nativeroll.tv",
+        "viqeo.tv",
+        "moe.video",
+        "adhigh.net",
+        "acint.net",
+        "admixer.net",
         // Popunders, fullscreen interstitials & clickjacking networks
         "popads.net",
         "popcash.net",
+        "popmyads.com",
+        "popunder.net",
+        "clicksor.com",
         "propellerads.com",
+        "propellerpops.com",
         "onclkds.com",
+        "onclickmax.com",
+        "onclickalgo.com",
+        "onclicksuper.com",
+        "alwingulla.com",
+        "grookloud.com",
+        "itweepin.com",
+        "thaudray.com",
+        "whoursie.com",
+        "outoctillery.com",
+        "dolohen.com",
+        "nap5k.com",
         "adsterra.com",
         "highperformanceformat.com",
         "highcpmrevenuegate.com",
@@ -81,6 +115,7 @@ object AdBlockerEngine {
         "tsyndicate.com",
         "realsrv.com",
         "pemsrv.com",
+        "magsrv.com",
         "bidgear.com",
         "vdo.ai",
         "anyclip.com",
@@ -100,6 +135,8 @@ object AdBlockerEngine {
         "media.net",
         "adroll.com",
         "smartadserver.com",
+        "smartclip.net",
+        "spotxchange.com",
         "yieldlab.net",
         "teads.tv",
         "moatads.com",
@@ -126,8 +163,22 @@ object AdBlockerEngine {
     private val popunderNavigationDomains: Set<String> = hashSetOf(
         "popads.net",
         "popcash.net",
+        "popmyads.com",
+        "popunder.net",
         "propellerads.com",
+        "propellerpops.com",
         "onclkds.com",
+        "onclickmax.com",
+        "onclickalgo.com",
+        "onclicksuper.com",
+        "alwingulla.com",
+        "grookloud.com",
+        "itweepin.com",
+        "thaudray.com",
+        "whoursie.com",
+        "outoctillery.com",
+        "dolohen.com",
+        "nap5k.com",
         "adsterra.com",
         "highperformanceformat.com",
         "highcpmrevenuegate.com",
@@ -149,6 +200,7 @@ object AdBlockerEngine {
         "tsyndicate.com",
         "realsrv.com",
         "pemsrv.com",
+        "magsrv.com",
     )
 
     private val thirdPartyAdPathTokens = listOf(
@@ -158,6 +210,7 @@ object AdBlockerEngine {
         "/adservice/",
         "/popunder",
         "/interstitial",
+        "/vignette",
         "/vast.xml",
         "/vmap.xml",
         "/prebid",
@@ -166,6 +219,7 @@ object AdBlockerEngine {
         "/rtb/banner",
         "/ads/banner",
         "/doubleclick/",
+        "/adfox/",
     )
 
     private val adSubdomainPrefixes = listOf(
@@ -240,15 +294,24 @@ object AdBlockerEngine {
           var css = [
             'ins.adsbygoogle',
             '.adsbygoogle',
+            'amp-ad',
+            'amp-auto-ads',
+            'amp-sticky-ad',
             '[id^="google_ads_"]',
+            '[id^="google_vignette"]',
             '[id^="div-gpt-ad"]',
             '[id^="yandex_rtb_"]',
+            '[id^="yandex_ad"]',
             '[class*="yandex-rtb"]',
+            '[class*="yandex-ad"]',
             '[class*="ya-rtb"]',
             '[id^="adfox_"]',
             '[class*="adfox"]',
             '[data-ad-slot]',
             '[data-ad-client]',
+            '[data-ad-unit]',
+            '[data-ad-name]',
+            '[data-yandex-rtb]',
             '[data-google-query-id]',
             '[data-taboola-options]',
             '.taboola-widget',
@@ -257,7 +320,9 @@ object AdBlockerEngine {
             '[id*="MarketGid"]',
             '[id*="M301"]',
             '.ad-banner',
+            '.ad_banner',
             '.ads-banner',
+            '.ads_banner',
             '.ad-container',
             '.ads-container',
             '.ad-wrapper',
@@ -268,26 +333,42 @@ object AdBlockerEngine {
             '.ads-overlay',
             '.fullscreen-ad',
             '.full-screen-ad',
+            '.ad-fullscreen',
+            '.ads-fullscreen',
             '.interstitial-ad',
             '.ad-interstitial',
+            '.modal-ad',
+            '.ad-modal',
             '.popup-ad',
             '.ad-popup',
             '.sticky-ad',
+            '.ad-sticky',
+            '.sticky-banner',
+            '.bottom-banner',
+            '.floating-banner',
+            '.fixed-banner',
+            '.banner-fixed',
             '.floating-ad',
             '.bottom-ad',
             '.top-ad',
             '.video-ad-overlay',
+            '.outstream-ad',
+            '.teaser-block',
+            '.teaser_block',
             '.banner-ad',
             '.banner_ad',
             '.reklama',
             '.b-banner',
             '[aria-label="Advertisement"]',
             '[aria-label="Реклама"]',
+            'iframe[id*="aswift_"]',
+            'iframe[name*="google_ads_iframe"]',
             'iframe[src*="doubleclick.net"]',
             'iframe[src*="googlesyndication.com"]',
             'iframe[src*="googleadservices.com"]',
             'iframe[src*="yandexadexchange.net"]',
             'iframe[src*="an.yandex.ru"]',
+            'iframe[src*="yabs.yandex.ru"]',
             'iframe[src*="adfox.ru"]',
             'iframe[src*="adsterra.com"]',
             'iframe[src*="exoclick.com"]',
@@ -303,7 +384,8 @@ object AdBlockerEngine {
             'iframe[src*="hilltopads"]',
             'iframe[src*="clickadu"]',
             'iframe[src*="admaven"]',
-            'iframe[src*="monetag"]'
+            'iframe[src*="monetag"]',
+            'iframe[src*="magsrv"]'
           ].join(',') + '{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;max-height:0!important;min-height:0!important;height:0!important;overflow:hidden!important;}';
 
           function ensureStyle() {
@@ -316,7 +398,20 @@ object AdBlockerEngine {
             (document.head || document.documentElement).appendChild(style);
           }
 
-          var adHintRe = /(doubleclick|googlesyndication|googleadservices|yandexadexchange|adfox|adsterra|popads|popcash|propellerads|exoclick|mgid|taboola|outbrain|juicyads|hilltopads|clickadu|admaven|monetag|fullscreen[_-]?ad|interstitial[_-]?ad|popunder|overlay[_-]?ad)/i;
+          var adHintRe = /(doubleclick|googlesyndication|googleadservices|yandexadexchange|yabs\.yandex|adfox|adsterra|popads|popcash|popmyads|propellerads|onclickmax|alwingulla|exoclick|magsrv|mgid|taboola|outbrain|juicyads|hilltopads|clickadu|admaven|monetag|fullscreen[_-]?ad|interstitial[_-]?ad|vignette|popunder|overlay[_-]?ad|reklama|sticky[_-]?banner)/i;
+
+          if (!window.__eugenewOpenWrapped && typeof window.open === 'function') {
+            window.__eugenewOpenWrapped = true;
+            var origOpen = window.open;
+            window.open = function(url, target, features) {
+              try {
+                if (typeof url === 'string' && adHintRe.test(url)) {
+                  return null;
+                }
+              } catch (e) {}
+              return origOpen.apply(this, arguments);
+            };
+          }
 
           function isTransparentClickShield(el, st) {
             if (el.tagName !== 'A' && el.tagName !== 'DIV') return false;
@@ -331,17 +426,31 @@ object AdBlockerEngine {
             return isClearBg && hasMinimalText;
           }
 
+          function isFullscreenAdOverlay(el, st, idCls) {
+            var z = parseInt(st.zIndex, 10);
+            if (!(z >= 900)) return false;
+            if (!adHintRe.test(idCls)) return false;
+            if (el.querySelector('video,main,article,form,input')) return false;
+            var r = el.getBoundingClientRect();
+            return r.width >= window.innerWidth * 0.68 && r.height >= window.innerHeight * 0.55;
+          }
+
           function sweep() {
             ensureStyle();
+            var removedFullscreen = false;
             try {
-              var candidates = document.querySelectorAll('iframe, div, section, aside, a');
-              var max = Math.min(candidates.length, 400);
+              var candidates = document.querySelectorAll('iframe, div, section, aside, a, amp-ad, amp-sticky-ad');
+              var max = Math.min(candidates.length, 480);
               for (var i = 0; i < max; i++) {
                 var el = candidates[i];
                 if (!el || el.nodeType !== 1) continue;
                 var tag = el.tagName;
+                if (tag === 'AMP-AD' || tag === 'AMP-STICKY-AD') {
+                  el.remove();
+                  continue;
+                }
                 if (tag === 'IFRAME') {
-                  var src = (el.getAttribute('src') || '') + ' ' + (el.getAttribute('id') || '') + ' ' + (el.getAttribute('class') || '');
+                  var src = (el.getAttribute('src') || '') + ' ' + (el.getAttribute('id') || '') + ' ' + (el.getAttribute('name') || '') + ' ' + (el.getAttribute('class') || '');
                   if (adHintRe.test(src)) {
                     el.remove();
                   }
@@ -349,18 +458,33 @@ object AdBlockerEngine {
                 }
                 var st = window.getComputedStyle(el);
                 if (st.position !== 'fixed' && st.position !== 'absolute') continue;
-                var idCls = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '');
+                var idCls = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('aria-label') || '');
                 var z = parseInt(st.zIndex, 10);
                 if (isTransparentClickShield(el, st)) {
                   el.remove();
+                  removedFullscreen = true;
+                  continue;
+                }
+                if (isFullscreenAdOverlay(el, st, idCls)) {
+                  el.style.setProperty('display', 'none', 'important');
+                  el.style.setProperty('pointer-events', 'none', 'important');
+                  removedFullscreen = true;
                   continue;
                 }
                 if (z >= 900 && adHintRe.test(idCls) && !el.querySelector('video,main,article')) {
                   var rect = el.getBoundingClientRect();
-                  if (rect.width > 120 && rect.height > 40) {
+                  if (rect.width > 100 && rect.height > 36) {
                     el.style.setProperty('display', 'none', 'important');
                     el.style.setProperty('pointer-events', 'none', 'important');
                   }
+                }
+              }
+              if (removedFullscreen) {
+                if (document.body && document.body.style.overflow === 'hidden') {
+                  document.body.style.overflow = '';
+                }
+                if (document.documentElement && document.documentElement.style.overflow === 'hidden') {
+                  document.documentElement.style.overflow = '';
                 }
               }
             } catch (e) {}

@@ -279,4 +279,13 @@
     <string name="download_status_failed">Ошибка</string>
     <string name="download_open_file">Открыть</string>
     <string name="active_downloads_cd">Идёт загрузка</string>
+    <string name="download_active_summary">Активные загрузки: %1$d</string>
+    <string name="download_speed_calculating">Расчёт…</string>
+    <string name="download_eta_unknown">Оценка…</string>
+    <string name="bookmark_removed">Удалено из закладок</string>
+    <string name="bookmark_save_current">Сохранить текущий сайт</string>
+    <string name="blocked_ads_shield_label">Щит: %1$s · блок: %2$d</string>
+    <string name="tab_closed_label">Вкладка закрыта</string>
+    <string name="undo_action">Отменить</string>
+    <string name="swipe_up_close_hint">Отпустите, чтобы закрыть</string>
 </resources>

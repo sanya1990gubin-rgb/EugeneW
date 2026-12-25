@@ -29,35 +29,48 @@ object KeystoreVault {
     @Volatile
     private var testKeyOverride: SecretKey? = null
 
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
+    private val keyLock = Any()
+
     /** Visible for JVM unit tests where AndroidKeyStore is unavailable. */
     internal fun setTestKeyForTesting(key: SecretKey?) {
         testKeyOverride = key
+        cachedKey = null
     }
 
     private fun getOrCreateKey(): SecretKey? {
         testKeyOverride?.let { return it }
-        return try {
-            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-            if (existing != null) {
-                return existing
+        cachedKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedKey?.let { return@synchronized it }
+            try {
+                val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+                val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+                if (existing != null) {
+                    cachedKey = existing
+                    return@synchronized existing
+                }
+                val generator = KeyGenerator.getInstance(
+                    KeyProperties.KEY_ALGORITHM_AES,
+                    KEYSTORE_PROVIDER,
+                )
+                val spec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+                generator.init(spec)
+                val created = generator.generateKey()
+                cachedKey = created
+                created
+            } catch (_: Throwable) {
+                null
             }
-            val generator = KeyGenerator.getInstance(
-                KeyProperties.KEY_ALGORITHM_AES,
-                KEYSTORE_PROVIDER
-            )
-            val spec = KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build()
-            generator.init(spec)
-            generator.generateKey()
-        } catch (_: Throwable) {
-            null
         }
     }
 

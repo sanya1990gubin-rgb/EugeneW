@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
@@ -87,6 +88,9 @@ fun LibraryPanelContent(
     onClearHistory: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    canSaveCurrentPage: Boolean = false,
+    currentPageDomain: String = "",
+    onSaveCurrentPage: () -> Unit = {},
 ) {
     val view = LocalView.current
 
@@ -191,32 +195,76 @@ fun LibraryPanelContent(
         ) { currentSection ->
             when (currentSection) {
                 LibrarySection.BOOKMARKS -> {
-                    if (bookmarks.isEmpty()) {
-                        LibraryEmptyState(
-                            icon = Icons.Rounded.Bookmark,
-                            message = stringResource(R.string.empty_bookmarks),
-                        )
-                    } else {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            contentPadding = PaddingValues(bottom = 6.dp),
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            items(bookmarks, key = { it.id }) { item ->
-                                LibraryItemRow(
-                                    icon = Icons.Rounded.Bookmark,
-                                    title = item.title,
-                                    subtitle = item.displayDomain,
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        onOpenUrl(item.url)
-                                    },
-                                    onDelete = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        onDeleteBookmark(item.url)
-                                    },
-                                    modifier = Modifier.animateItem(),
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (canSaveCurrentPage) {
+                            val saveInteraction = remember { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .ewPressScale(saveInteraction, pressedScale = 0.96f)
+                                    .clip(EwShapes.Pill)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                    .clickable(
+                                        interactionSource = saveInteraction,
+                                        indication = null,
+                                        onClick = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            onSaveCurrentPage()
+                                        },
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("library_save_current_bookmark"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BookmarkAdd,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
                                 )
+                                Text(
+                                    text = if (currentPageDomain.isNotBlank()) {
+                                        "${stringResource(R.string.bookmark_save_current)} · $currentPageDomain"
+                                    } else {
+                                        stringResource(R.string.bookmark_save_current)
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (bookmarks.isEmpty()) {
+                            LibraryEmptyState(
+                                icon = Icons.Rounded.Bookmark,
+                                message = stringResource(R.string.empty_bookmarks),
+                            )
+                        } else {
+                            LazyColumn(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                contentPadding = PaddingValues(bottom = 6.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                items(bookmarks, key = { it.id }) { item ->
+                                    LibraryItemRow(
+                                        icon = Icons.Rounded.Bookmark,
+                                        title = item.title,
+                                        subtitle = item.displayDomain,
+                                        onClick = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            onOpenUrl(item.url)
+                                        },
+                                        onDelete = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            onDeleteBookmark(item.url)
+                                        },
+                                        modifier = Modifier.animateItem(),
+                                    )
+                                }
                             }
                         }
                     }

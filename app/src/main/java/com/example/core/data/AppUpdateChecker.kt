@@ -49,7 +49,7 @@ object AppUpdateChecker {
     }
 
     val currentVersionName: String
-        get() = BuildConfig.VERSION_NAME.ifBlank { "1.0" }
+        get() = BuildConfig.VERSION_NAME.ifBlank { "1.2" }
 
     suspend fun checkForUpdates(
         currentVersion: String = currentVersionName,
@@ -155,7 +155,7 @@ object AppUpdateChecker {
     }
 
     private fun normalizeVersionLabel(raw: String): String =
-        raw.trim().removePrefix("v").removePrefix("V").ifBlank { "1.0" }
+        raw.trim().removePrefix("v").removePrefix("V").ifBlank { "1.2" }
 
     internal fun isNewerVersion(currentRaw: String, candidateRaw: String): Boolean {
         val currentParts = parseNumericParts(currentRaw)

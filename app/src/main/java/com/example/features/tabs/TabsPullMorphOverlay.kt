@@ -1,7 +1,10 @@
 package com.example.features.tabs
 
 import android.graphics.Bitmap
+import android.graphics.Shader
+import android.os.Build
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -58,6 +61,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -86,6 +90,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Прямоугольник папок-вкладок (работает и для недавних вкладок, и для закреплённых),
@@ -114,6 +119,7 @@ fun TabsPullMorphOverlay(
     onCloseTab: (String) -> Unit,
     onNewTab: () -> Unit,
     onDismiss: () -> Unit,
+    restoredTabEvent: Pair<String, Long>? = null,
     modifier: Modifier = Modifier,
 ) {
     if (progress <= 0.004f) return
@@ -188,13 +194,25 @@ fun TabsPullMorphOverlay(
         }
     }
 
+    // Scroll smoothly back to a tab that was just restored via Undo
+    LaunchedEffect(restoredTabEvent, tabs) {
+        val restoredId = restoredTabEvent?.first ?: return@LaunchedEffect
+        val targetIndex = tabs.indexOfFirst { it.id == restoredId }
+        if (targetIndex in 0..safeMaxPage) {
+            pagerState.animateScrollToPage(
+                page = targetIndex,
+                animationSpec = EwMotion.enterTween(280),
+            )
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         PullMorphSheet(
             progress = progress,
             originButtonCenterInRoot = tabsButtonCenterInRoot,
             originIcon = if (isPinnedMode) Icons.Rounded.PushPin else Icons.Rounded.FolderCopy,
             fallbackStartAlignment = if (isPinnedMode) Alignment.Start else Alignment.End,
-            desiredHeight = 340.dp,
+            desiredHeight = 372.dp,
             testTag = if (isPinnedMode) "pinned_tabs_pull_overlay" else "tabs_pull_overlay",
             sheetAlphaMultiplier = sheetAlphaMult,
             sheetScaleMultiplier = sheetScaleMult,
@@ -210,7 +228,7 @@ fun TabsPullMorphOverlay(
                     scaleX = scale
                     scaleY = scale
                 }
-                .padding(top = 12.dp, bottom = 4.dp),
+                .padding(top = 12.dp, bottom = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Хэндл + заголовок с перетаскиванием вниз обратно в кнопку (с учётом скорости)
@@ -317,10 +335,10 @@ fun TabsPullMorphOverlay(
                             pageSpacing = if (immersiveCardsEnabled) (-12).dp else 10.dp,
                             beyondViewportPageCount = 1,
                             userScrollEnabled = openingTabId == null && !isDotScrubbing && !isQuickScrubbing,
+                            key = { page -> if (page < tabs.size) tabs[page].id else "__new_tab__" },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .padding(vertical = 8.dp)
                                 .graphicsLayer {
                                     compositingStrategy = CompositingStrategy.Offscreen
                                 }
@@ -354,9 +372,12 @@ fun TabsPullMorphOverlay(
                             }
                             val tiltZ = if (immersiveCardsEnabled) pageOffset * -3.6f * fanEase else 0f
 
+                            // Generous top/bottom headroom inside the Offscreen mask so scaled, glowing,
+                            // tilted, or pressed folder cards are never sliced off by an invisible edge.
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .padding(vertical = 18.dp)
                                     .zIndex(-absOffset)
                                     .graphicsLayer {
                                         scaleX = stackScale
@@ -378,6 +399,8 @@ fun TabsPullMorphOverlay(
                                         blurEnabled = cardBlurEnabled,
                                         sideBlurEffect = sideCardBlurEffect,
                                         ewLogoRes = logoRes,
+                                        hapticsEnabled = hapticsEnabled,
+                                        swipeEnabled = openingTabId == null && !isDotScrubbing && !isQuickScrubbing,
                                         onClick = {
                                             if (openingTabId == null) {
                                                 tick()
@@ -539,18 +562,23 @@ private fun TabWindowFolderCard(
     blurEnabled: Boolean,
     sideBlurEffect: RenderEffect?,
     ewLogoRes: Int,
+    hapticsEnabled: Boolean,
+    swipeEnabled: Boolean,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val cardInteraction = remember { MutableInteractionSource() }
     val blurAmount = absOffset.coerceIn(0f, 1f)
     val focusT = 1f - blurAmount
     val cardShape = RoundedCornerShape(20.dp)
     val glowAlpha by animateFloatAsState(
         targetValue = if (isQuickScrubHighlighted) 1f else 0f,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = EwMotion.standardTween(160),
         label = "tab_card_scrub_glow",
     )
     val scrubScale by animateFloatAsState(
@@ -558,6 +586,85 @@ private fun TabWindowFolderCard(
         animationSpec = EwMotion.TactilePressSpring,
         label = "tab_card_scrub_scale",
     )
+
+    // Swipe-up close state: smooth damped lift + Decal Gaussian blur dissolve (no hard off-edge clip)
+    val swipeRawDragY = remember(tab.id) { Animatable(0f) }
+    val swipeExitProgress = remember(tab.id) { Animatable(0f) }
+    val buttonDeleteProgress = remember(tab.id) { Animatable(0f) }
+    var isClosing by remember(tab.id) { mutableStateOf(false) }
+    var passedThresholdHaptic by remember(tab.id) { mutableStateOf(false) }
+    val currentOnClose by rememberUpdatedState(onClose)
+
+    val swipeThresholdPx = with(density) { 78.dp.toPx() }
+    val maxVisualLiftPx = with(density) { 24.dp.toPx() }
+    val exitExtraLiftPx = with(density) { 14.dp.toPx() }
+
+    val triggerSwipeClose: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            if (hapticsEnabled) {
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            }
+            scope.launch {
+                swipeExitProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 320, easing = EwMotion.EmphasizedDecel),
+                )
+                currentOnClose()
+            }
+        }
+    }
+
+    val triggerButtonDelete: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+            if (hapticsEnabled) {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            }
+            scope.launch {
+                buttonDeleteProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 250, easing = EwMotion.EmphasizedAccel),
+                )
+                currentOnClose()
+            }
+        }
+    }
+
+    val dragFraction = (-swipeRawDragY.value / (swipeThresholdPx * 1.45f)).coerceIn(0f, 1f)
+    val downBouncePx = if (swipeRawDragY.value > 0f) swipeRawDragY.value * 0.25f else 0f
+    val dampedDragLiftPx = if (swipeRawDragY.value < 0f) {
+        val rawUp = -swipeRawDragY.value
+        val norm = rawUp / swipeThresholdPx
+        -(maxVisualLiftPx * (norm / (1f + norm * 0.55f)))
+    } else {
+        downBouncePx
+    }
+    val visualLiftY = dampedDragLiftPx - swipeExitProgress.value * exitExtraLiftPx
+    val swipeDissolveT = maxOf(dragFraction * 0.62f, swipeExitProgress.value).coerceIn(0f, 1f)
+    val deleteT = buttonDeleteProgress.value.coerceIn(0f, 1f)
+    val errorTintColor = MaterialTheme.colorScheme.error
+    val isPastCloseThreshold = -swipeRawDragY.value >= swipeThresholdPx
+
+    // Live Decal-tiled Gaussian blur dissolve on API 31+ (melts smoothly outward with no hard edge)
+    val swipeBlurRadiusPx = if (blurEnabled && swipeDissolveT > 0.02f) {
+        with(density) { (swipeDissolveT * 22f).dp.toPx() }.roundToInt().toFloat()
+    } else {
+        0f
+    }
+    val swipeBlurEffect = remember(swipeBlurRadiusPx) {
+        if (swipeBlurRadiusPx >= 1f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            android.graphics.RenderEffect
+                .createBlurEffect(
+                    swipeBlurRadiusPx,
+                    swipeBlurRadiusPx,
+                    Shader.TileMode.DECAL,
+                )
+                .asComposeRenderEffect()
+        } else {
+            null
+        }
+    }
 
     // Непрозрачная карточка: по центру чёткая, по бокам — блюр (обычный режим) или спокойный серый (слабые устройства)
     val centerBg = MaterialTheme.colorScheme.surfaceContainerLowest
@@ -586,13 +693,90 @@ private fun TabWindowFolderCard(
         }
     }
 
+    val dragEnabled = swipeEnabled && blurAmount < 0.45f && !isClosing
+    val dragHintAlpha by animateFloatAsState(
+        targetValue = if (isPastCloseThreshold && !isClosing) 1f else 0f,
+        animationSpec = EwMotion.standardTween(160),
+        label = "tab_swipe_hint_alpha",
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .fillMaxHeight()
+            .pointerInput(tab.id, dragEnabled) {
+                if (!dragEnabled) return@pointerInput
+                val velocityTracker = VelocityTracker()
+                detectVerticalDragGestures(
+                    onDragStart = {
+                        velocityTracker.resetTracking()
+                        passedThresholdHaptic = false
+                    },
+                    onDragCancel = {
+                        passedThresholdHaptic = false
+                        if (!isClosing) {
+                            scope.launch {
+                                swipeRawDragY.animateTo(0f, EwMotion.SpatialSpringFloat)
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val velY = velocityTracker.calculateVelocity().y
+                        if (-swipeRawDragY.value >= swipeThresholdPx || velY < -620f) {
+                            triggerSwipeClose()
+                        } else {
+                            passedThresholdHaptic = false
+                            scope.launch {
+                                swipeRawDragY.animateTo(0f, EwMotion.SpatialSpringFloat)
+                            }
+                        }
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        if (isClosing) return@detectVerticalDragGestures
+                        val next = swipeRawDragY.value + if (dragAmount > 0f && swipeRawDragY.value >= 0f) {
+                            dragAmount * 0.22f
+                        } else {
+                            dragAmount
+                        }
+                        if (next < 0f || swipeRawDragY.value < 0f || dragAmount < 0f) {
+                            change.consume()
+                        }
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        val clamped = next.coerceIn(-swipeThresholdPx * 2.2f, 36f)
+                        if (!passedThresholdHaptic && -clamped >= swipeThresholdPx) {
+                            passedThresholdHaptic = true
+                            if (hapticsEnabled) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        } else if (passedThresholdHaptic && -clamped < swipeThresholdPx) {
+                            passedThresholdHaptic = false
+                        }
+                        scope.launch {
+                            swipeRawDragY.snapTo(clamped)
+                        }
+                    },
+                )
+            }
             .graphicsLayer {
-                scaleX = scrubScale
-                scaleY = scrubScale
+                // Distinct transform 1: Swipe-up stays inside the sheet & melts into a soft Decal blur cloud
+                val swipeScale = 1f - dragFraction * 0.06f - swipeExitProgress.value * 0.12f
+                val swipeTiltX = dragFraction * 5f + swipeExitProgress.value * 4f
+                val swipeAlpha = (1f - swipeExitProgress.value * 1.06f - dragFraction * 0.34f).coerceIn(0f, 1f)
+
+                // Distinct transform 2: X-button shrinks inward with a crisp spin & fade
+                val deleteScale = 1f - deleteT * 0.66f
+                val deleteRotZ = -12f * deleteT
+                val deleteAlpha = (1f - deleteT * 1.15f).coerceIn(0f, 1f)
+
+                translationY = visualLiftY
+                scaleX = (scrubScale * swipeScale * deleteScale).coerceAtLeast(0.05f)
+                scaleY = (scrubScale * swipeScale * deleteScale).coerceAtLeast(0.05f)
+                rotationX = swipeTiltX
+                rotationZ = deleteRotZ
+                alpha = swipeAlpha * deleteAlpha
+                renderEffect = swipeBlurEffect
+                clip = false
+                cameraDistance = 12f * density.density
             }
             .then(
                 if (glowAlpha > 0.02f) {
@@ -606,7 +790,7 @@ private fun TabWindowFolderCard(
                     Modifier
                 },
             )
-            .ewPressScale(cardInteraction, pressedScale = 0.95f)
+            .ewPressScale(cardInteraction, pressedScale = 0.95f, enabled = !isClosing)
             .clip(cardShape)
             .background(folderBg)
             .then(
@@ -614,6 +798,12 @@ private fun TabWindowFolderCard(
                     Modifier
                         .border(4.5.dp, Color.White.copy(alpha = 0.28f * glowAlpha), cardShape)
                         .border(2.5.dp, Color.White.copy(alpha = glowAlpha), cardShape)
+                } else if (swipeDissolveT > 0.05f || deleteT > 0.05f) {
+                    Modifier.border(
+                        width = 1.5.dp,
+                        color = errorTintColor.copy(alpha = maxOf(swipeDissolveT * 0.42f, deleteT * 0.85f)),
+                        shape = cardShape,
+                    )
                 } else {
                     Modifier
                 },
@@ -621,6 +811,7 @@ private fun TabWindowFolderCard(
             .clickable(
                 interactionSource = cardInteraction,
                 indication = null,
+                enabled = !isClosing,
                 onClick = onClick,
             )
             .testTag("tab_folder_${tab.id}"),
@@ -634,9 +825,10 @@ private fun TabWindowFolderCard(
                 focusT = focusT,
                 ewLogoRes = ewLogoRes,
                 isInteractive = true,
-                buttonsEnabled = blurAmount < 0.45f,
+                buttonsEnabled = blurAmount < 0.45f && !isClosing,
+                closeSpinProgress = deleteT,
                 onTogglePin = onTogglePin,
-                onClose = onClose,
+                onClose = triggerButtonDelete,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -649,9 +841,10 @@ private fun TabWindowFolderCard(
                     focusT = focusT,
                     ewLogoRes = ewLogoRes,
                     isInteractive = true,
-                    buttonsEnabled = blurAmount < 0.45f,
+                    buttonsEnabled = blurAmount < 0.45f && !isClosing,
+                    closeSpinProgress = deleteT,
                     onTogglePin = onTogglePin,
-                    onClose = onClose,
+                    onClose = triggerButtonDelete,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { alpha = (1f - blurAmount).coerceIn(0f, 1f) },
@@ -667,6 +860,7 @@ private fun TabWindowFolderCard(
                     ewLogoRes = ewLogoRes,
                     isInteractive = false,
                     buttonsEnabled = false,
+                    closeSpinProgress = 0f,
                     onTogglePin = {},
                     onClose = {},
                     modifier = Modifier
@@ -676,6 +870,36 @@ private fun TabWindowFolderCard(
                             renderEffect = sideBlurEffect
                             alpha = blurAmount
                         },
+                )
+            }
+        }
+
+        // Subtle red tint wash on X-button delete or swipe-up past threshold
+        val washAlpha = maxOf(deleteT * 0.24f, dragHintAlpha * 0.14f)
+        if (washAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(errorTintColor.copy(alpha = washAlpha)),
+            )
+        }
+
+        // Small upward release hint pill while pulled past swipe-close threshold
+        if (dragHintAlpha > 0.02f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 36.dp)
+                    .graphicsLayer { alpha = dragHintAlpha }
+                    .clip(CircleShape)
+                    .background(errorTintColor.copy(alpha = 0.88f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.swipe_up_close_hint),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onError,
+                    maxLines = 1,
                 )
             }
         }
@@ -692,6 +916,7 @@ private fun TabFolderCardInnerContent(
     ewLogoRes: Int,
     isInteractive: Boolean,
     buttonsEnabled: Boolean,
+    closeSpinProgress: Float,
     onTogglePin: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -725,7 +950,9 @@ private fun TabFolderCardInnerContent(
                     .ewPressScale(closeInteraction, pressedScale = 0.82f)
                     .testTag("close_tab_${tab.id}"),
             ) {
-                TabCloseBadge()
+                TabCloseBadge(
+                    spinProgress = closeSpinProgress,
+                )
             }
         } else {
             Box(
@@ -742,7 +969,7 @@ private fun TabFolderCardInnerContent(
                     .size(48.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                TabCloseBadge()
+                TabCloseBadge(spinProgress = 0f)
             }
         }
 
@@ -837,18 +1064,42 @@ private fun TabPinBadge(isPinned: Boolean) {
 }
 
 @Composable
-private fun TabCloseBadge() {
+private fun TabCloseBadge(spinProgress: Float = 0f) {
+    val bgColor = if (spinProgress > 0.05f) {
+        lerp(
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
+            MaterialTheme.colorScheme.error,
+            (spinProgress * 1.4f).coerceIn(0f, 1f),
+        )
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+    }
+    val fgColor = if (spinProgress > 0.05f) {
+        lerp(
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            MaterialTheme.colorScheme.onError,
+            (spinProgress * 1.4f).coerceIn(0f, 1f),
+        )
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Box(
         modifier = Modifier
             .size(24.dp)
+            .graphicsLayer {
+                rotationZ = spinProgress * 90f
+                val s = 1f + sin(spinProgress * Math.PI.toFloat()) * 0.25f
+                scaleX = s
+                scaleY = s
+            }
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+            .background(bgColor),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = Icons.Rounded.Close,
             contentDescription = stringResource(R.string.close_tab_cd),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = fgColor,
             modifier = Modifier.size(13.dp),
         )
     }
@@ -869,7 +1120,7 @@ private fun NewTabFolderCard(
     val cardShape = RoundedCornerShape(20.dp)
     val glowAlpha by animateFloatAsState(
         targetValue = if (isQuickScrubHighlighted) 1f else 0f,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = EwMotion.standardTween(160),
         label = "new_tab_card_scrub_glow",
     )
     val scrubScale by animateFloatAsState(

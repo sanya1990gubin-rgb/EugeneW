@@ -149,7 +149,7 @@ fun InteractiveTutorialOverlay(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1550, easing = LinearEasing),
+            animation = EwMotion.enterTween(durationMillis = 1650),
             repeatMode = RepeatMode.Restart,
         ),
         label = "spotlight_pulse",
@@ -158,7 +158,7 @@ fun InteractiveTutorialOverlay(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 820),
+            animation = EwMotion.pulseTween(durationMillis = 860),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "arrow_bounce",
@@ -480,9 +480,13 @@ private fun WelcomeTutorialCard(
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
+            val welcomeSkipInteraction = remember { MutableInteractionSource() }
             TextButton(
                 onClick = onSkip,
-                modifier = Modifier.testTag("tutorial_skip_button"),
+                interactionSource = welcomeSkipInteraction,
+                modifier = Modifier
+                    .ewPressScale(welcomeSkipInteraction, pressedScale = 1.06f)
+                    .testTag("tutorial_skip_button"),
             ) {
                 Text(
                     text = stringResource(R.string.tutorial_skip),
@@ -662,9 +666,13 @@ private fun GuidedTooltipCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val skipStepInteraction = remember { MutableInteractionSource() }
                 TextButton(
                     onClick = onSkip,
-                    modifier = Modifier.testTag("tutorial_skip_step_button"),
+                    interactionSource = skipStepInteraction,
+                    modifier = Modifier
+                        .ewPressScale(skipStepInteraction, pressedScale = 1.06f)
+                        .testTag("tutorial_skip_step_button"),
                 ) {
                     Text(
                         text = stringResource(R.string.tutorial_skip),
@@ -672,9 +680,13 @@ private fun GuidedTooltipCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                val nextStepInteraction = remember { MutableInteractionSource() }
                 TextButton(
                     onClick = onNextFallback,
-                    modifier = Modifier.testTag("tutorial_next_step_button"),
+                    interactionSource = nextStepInteraction,
+                    modifier = Modifier
+                        .ewPressScale(nextStepInteraction, pressedScale = 1.06f)
+                        .testTag("tutorial_next_step_button"),
                 ) {
                     Text(
                         text = stringResource(R.string.tutorial_next),
@@ -754,7 +766,12 @@ private fun GestureTipsCard(
                     color = MaterialTheme.colorScheme.onPrimary,
                 )
             }
-            TextButton(onClick = onSkip) {
+            val tipsSkipInteraction = remember { MutableInteractionSource() }
+            TextButton(
+                onClick = onSkip,
+                interactionSource = tipsSkipInteraction,
+                modifier = Modifier.ewPressScale(tipsSkipInteraction, pressedScale = 1.06f),
+            ) {
                 Text(
                     text = stringResource(R.string.tutorial_skip),
                     style = MaterialTheme.typography.labelLarge,

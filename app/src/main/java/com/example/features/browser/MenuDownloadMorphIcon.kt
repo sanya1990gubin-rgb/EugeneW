@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.core.motion.EwMotion
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -54,8 +55,8 @@ fun MenuDownloadMorphIcon(
     AnimatedContent(
         targetState = hasActiveDownloads,
         transitionSpec = {
-            (fadeIn(tween(220)) + scaleIn(initialScale = 0.65f))
-                .togetherWith(fadeOut(tween(180)) + scaleOut(targetScale = 0.65f))
+            (fadeIn(EwMotion.enterTween(220)) + scaleIn(initialScale = 0.62f, animationSpec = EwMotion.overshootTween(280)))
+                .togetherWith(fadeOut(EwMotion.exitTween(150)) + scaleOut(targetScale = 0.65f, animationSpec = EwMotion.exitTween(160)))
         },
         label = "menu_download_morph",
         modifier = modifier,
@@ -82,14 +83,14 @@ fun MenuDownloadMorphIcon(
                 initialValue = 0f,
                 targetValue = (2f * PI).toFloat(),
                 animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1200, easing = LinearEasing),
+                    animation = tween(durationMillis = 1200, easing = EwMotion.SmoothWave),
                     repeatMode = RepeatMode.Restart,
                 ),
                 label = "shimmer_phase",
             )
             val animatedProgress by animateFloatAsState(
                 targetValue = downloadProgress.coerceIn(0f, 1f),
-                animationSpec = tween(durationMillis = 260),
+                animationSpec = EwMotion.standardTween(300),
                 label = "download_arc_progress",
             )
 

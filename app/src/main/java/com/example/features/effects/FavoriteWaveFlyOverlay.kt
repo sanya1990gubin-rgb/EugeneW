@@ -2,8 +2,6 @@ package com.example.features.effects
 
 import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -40,6 +38,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.motion.EwMotion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
@@ -78,16 +77,16 @@ fun FavoriteWaveFlyOverlay(
         val waveJob = launch {
             waveProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = 540, easing = EwMotion.EmphasizedDecel),
             )
         }
         if (event.includeWindowFly) {
-            delay(130L)
+            delay(120L)
             flyProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(
                     durationMillis = 560,
-                    easing = CubicBezierEasing(0.32f, 0.0f, 0.22f, 1.0f),
+                    easing = EwMotion.EmphasizedStandard,
                 ),
             )
             onLandingBounce()

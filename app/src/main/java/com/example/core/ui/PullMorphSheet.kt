@@ -5,6 +5,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -89,6 +90,7 @@ fun PullMorphSheet(
         modifier = modifier
             .fillMaxSize()
             .navigationBarsPadding()
+            .displayCutoutPadding()
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     containerOrigin.value = coords.positionInRoot()
@@ -171,7 +173,11 @@ fun PullMorphSheet(
                 .width(endWidth)
                 .height(endHeight)
                 .graphicsLayer {
-                    transformOrigin = TransformOrigin(0.5f, 1f)
+                    transformOrigin = if (isLandscape) {
+                        TransformOrigin(0.08f, 0.5f)
+                    } else {
+                        TransformOrigin(0.5f, 1f)
+                    }
                     scaleX = targetScaleX
                     scaleY = targetScaleY
                     translationX = transX

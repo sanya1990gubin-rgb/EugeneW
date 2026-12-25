@@ -24,6 +24,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -62,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -142,6 +144,7 @@ fun MorphingDock(
     downloadProgressMap: Map<Long, com.example.core.data.DownloadProgressState> = emptyMap(),
     hasActiveDownloads: Boolean = false,
     downloadProgress: Float = -1f,
+    blockedAdsCount: Int = 0,
     menuImpactOffset: Offset = Offset.Zero,
     menuImpactScale: Float = 1f,
     onUrlPillBoundsChanged: (Rect) -> Unit = {},
@@ -251,6 +254,11 @@ fun MorphingDock(
     val currentHapticsEnabled by rememberUpdatedState(hapticsEnabled)
     val currentIsLinkHoldMenuOpen by rememberUpdatedState(isLinkHoldMenuOpen)
     var railSwipeDragX by remember { mutableFloatStateOf(0f) }
+    val animatedRailSwipeX by animateFloatAsState(
+        targetValue = railSwipeDragX,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+        label = "landscape_rail_swipe_x",
+    )
 
     var orbXFraction by remember { mutableFloatStateOf(0.5f) }
     var orbYFraction by remember { mutableFloatStateOf(0.84f) }
@@ -321,8 +329,9 @@ fun MorphingDock(
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
+            .displayCutoutPadding()
             .imePadding()
-            .padding(bottom = 14.dp),
+            .padding(bottom = 10.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
         val maxWidthPx = with(density) { maxWidth.toPx() }
@@ -376,9 +385,20 @@ fun MorphingDock(
             else -> 0f
         }
 
+        val activeExpandedHeightDp = when (visualState) {
+            DockVisualState.SEARCH -> searchDesiredHeight
+            DockVisualState.LIBRARY -> libraryDesiredHeight
+            DockVisualState.DOWNLOADS -> downloadsDesiredHeight
+            DockVisualState.MENU -> menuDesiredHeight
+            else -> 0.dp
+        }
+        val activeExpandedHPx = with(density) { activeExpandedHeightDp.toPx() }
+
         val targetRestY = when {
             visualState == DockVisualState.BAR && isLandscape ->
                 -(maxHeightPx - railHPx) / 2f
+            isLandscape && mode.isExpanded ->
+                -(maxHeightPx - activeExpandedHPx) / 2f
             visualState == DockVisualState.ORB -> {
                 val minCy = orbPx / 2f + topMarginPx
                 val maxCy = (maxHeightPx - orbPx / 2f).coerceAtLeast(minCy)
@@ -598,15 +618,24 @@ fun MorphingDock(
             .width(containerWidth.coerceAtLeast(1.dp))
             .height(containerHeight.coerceAtLeast(1.dp))
             .graphicsLayer {
+                val isLandscapeRail = visualState == DockVisualState.BAR && isLandscape
+                val swipeProgress = if (isLandscapeRail) {
+                    (abs(animatedRailSwipeX) / railCollapseThresholdPx).coerceIn(0f, 1.2f)
+                } else {
+                    0f
+                }
                 translationX = restAnimX.value + orbDragDeltaX + edgePullDeltaX * 0.65f +
-                    if (visualState == DockVisualState.BAR && isLandscape) railSwipeDragX * 0.85f else 0f
+                    if (isLandscapeRail) animatedRailSwipeX * 0.85f else 0f
                 translationY = restAnimY.value + orbDragDeltaY + edgePullDeltaY * 0.65f + animatedSheetDragOffset.coerceAtLeast(0f)
                 val sheetShrink = 1f - sheetDragProgress * 0.045f
                 val orbLiftScale = if (isOrbDragging) 1.12f else 1f
-                val edgeScaleX = 1f + sideEdgeStretchRatio * 0.22f - topEdgeStretchRatio * 0.06f
-                val edgeScaleY = 1f - sideEdgeStretchRatio * 0.06f + topEdgeStretchRatio * 0.22f
-                scaleX = sheetShrink * orbLiftScale * edgeScaleX
-                scaleY = sheetShrink * orbLiftScale * edgeScaleY
+                val edgeScaleX = 1f + sideEdgeStretchRatio * 0.22f - topEdgeStretchRatio * 0.06f - swipeProgress * 0.18f
+                val edgeScaleY = 1f - sideEdgeStretchRatio * 0.06f + topEdgeStretchRatio * 0.22f - swipeProgress * 0.14f
+                scaleX = (sheetShrink * orbLiftScale * edgeScaleX).coerceAtLeast(0.65f)
+                scaleY = (sheetShrink * orbLiftScale * edgeScaleY).coerceAtLeast(0.65f)
+                if (isLandscape && mode.isExpanded) {
+                    transformOrigin = TransformOrigin(0.18f, 0.5f)
+                }
             }
             .then(landscapeRailSwipeModifier)
             .then(
@@ -757,22 +786,22 @@ fun MorphingDock(
                     when {
                         enteringSearch -> {
                             fadeIn(animationSpec = tween(durationMillis = 0))
-                                .togetherWith(fadeOut(animationSpec = tween(durationMillis = 90)))
+                                .togetherWith(fadeOut(animationSpec = EwMotion.exitTween(90)))
                         }
                         isBarSearchMorph || exitingSearch -> {
-                            fadeIn(animationSpec = tween(durationMillis = 160))
-                                .togetherWith(fadeOut(animationSpec = tween(durationMillis = 80)))
+                            fadeIn(animationSpec = EwMotion.enterTween(170))
+                                .togetherWith(fadeOut(animationSpec = EwMotion.exitTween(85)))
                         }
                         else -> {
-                            val enter = fadeIn(animationSpec = tween(durationMillis = 190, delayMillis = 40)) +
+                            val enter = fadeIn(animationSpec = EwMotion.enterTween(200, delayMillis = 35)) +
                                 scaleIn(
                                     initialScale = 0.92f,
                                     animationSpec = EwMotion.SpatialSpringFloat,
                                 )
-                            val exit = fadeOut(animationSpec = tween(durationMillis = 110)) +
+                            val exit = fadeOut(animationSpec = EwMotion.exitTween(110)) +
                                 scaleOut(
                                     targetScale = 0.94f,
-                                    animationSpec = tween(durationMillis = 110),
+                                    animationSpec = EwMotion.exitTween(110),
                                 )
                             enter.togetherWith(exit)
                         }
@@ -979,6 +1008,9 @@ fun MorphingDock(
                             onDeleteHistoryItem = onDeleteHistoryItem,
                             onClearHistory = onClearHistory,
                             onDismiss = onDismiss,
+                            canSaveCurrentPage = !activeTab.isHome && !state.isCurrentUrlBookmarked,
+                            currentPageDomain = activeTab.displayDomain,
+                            onSaveCurrentPage = onToggleBookmark,
                         )
                     }
 
@@ -1022,6 +1054,7 @@ fun MorphingDock(
                             onDismiss = onDismiss,
                             settings = settings,
                             sitePolicies = state.sitePolicies,
+                            blockedAdsCount = blockedAdsCount,
                             onUpdateSitePolicy = onUpdateSitePolicy,
                             onResetSitePolicy = onResetSitePolicy,
                         )
@@ -1515,13 +1548,13 @@ private fun HomeSideShortcutButton(
 
     androidx.compose.animation.AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(animationSpec = tween(220)) + scaleIn(
+        enter = fadeIn(animationSpec = EwMotion.enterTween(220)) + scaleIn(
             initialScale = 0.72f,
             animationSpec = EwMotion.SpatialSpringFloat,
         ),
-        exit = fadeOut(animationSpec = tween(130)) + scaleOut(
+        exit = fadeOut(animationSpec = EwMotion.exitTween(130)) + scaleOut(
             targetScale = 0.78f,
-            animationSpec = tween(130),
+            animationSpec = EwMotion.exitTween(130),
         ),
         modifier = modifier,
     ) {
