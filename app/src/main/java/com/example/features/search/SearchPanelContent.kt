@@ -116,6 +116,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -698,56 +699,93 @@ fun SearchPanelContent(
                     label = "search_trailing_action",
                 ) { hasText ->
                     if (hasText) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy((-4).dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             if (!isHomeTab) {
                                 val inlineFavInteraction = remember { MutableInteractionSource() }
-                                IconButton(
-                                    onClick = {
-                                        if (settings.hapticsEnabled) {
-                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                        }
-                                        keyboardController?.hide()
-                                        onFavoriteButtonClick(favoriteCenterInRoot)
-                                    },
-                                    interactionSource = inlineFavInteraction,
+                                Box(
                                     modifier = Modifier
+                                        .size(48.dp)
                                         .onGloballyPositioned { coords ->
                                             if (coords.isAttached) {
                                                 favoriteCenterInRoot = coords.boundsInRoot().center
                                             }
                                         }
-                                        .ewPressScale(inlineFavInteraction, pressedScale = 0.84f)
+                                        .clickable(
+                                            interactionSource = inlineFavInteraction,
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = {
+                                                if (settings.hapticsEnabled) {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                                }
+                                                keyboardController?.hide()
+                                                onFavoriteButtonClick(favoriteCenterInRoot)
+                                            },
+                                        )
                                         .testTag("search_inline_favorite_button"),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(
-                                        imageVector = if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                        contentDescription = stringResource(R.string.favorites_cd),
-                                        tint = if (isCurrentBookmarked) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .ewPressScale(inlineFavInteraction, pressedScale = 0.88f)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isCurrentBookmarked) {
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                                                },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isCurrentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                            contentDescription = stringResource(R.string.favorites_cd),
+                                            tint = if (isCurrentBookmarked) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                             val clearInteraction = remember { MutableInteractionSource() }
-                            IconButton(
-                                onClick = {
-                                    tick()
-                                    onQueryChange("")
-                                },
-                                interactionSource = clearInteraction,
+                            Box(
                                 modifier = Modifier
-                                    .ewPressScale(clearInteraction, pressedScale = 0.86f)
+                                    .size(48.dp)
+                                    .clickable(
+                                        interactionSource = clearInteraction,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = {
+                                            tick()
+                                            onQueryChange("")
+                                        },
+                                    )
                                     .testTag("search_clear_button"),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.clear_cd),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(19.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .ewPressScale(clearInteraction, pressedScale = 0.88f)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.clear_cd),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                             val slotDragThresholdPx = with(density) { 12.dp.toPx() }
                             val animatedGoDragY by animateFloatAsState(
@@ -995,7 +1033,7 @@ fun SearchPanelContent(
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    modifier = Modifier.size(21.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }

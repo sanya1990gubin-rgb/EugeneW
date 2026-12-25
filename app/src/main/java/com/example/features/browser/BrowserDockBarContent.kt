@@ -81,136 +81,125 @@ import kotlin.math.abs
 /**
  * Общий обработчик жестов кнопки недавних вкладок:
  * - Быстрое нажатие -> открыть/закрыть оверлей вкладок.
- * - Сразу потянуть вверх -> обычное вытягивание PullMorphSheet.
- * - Зажать (~165 мс) и потянуть вверх -> режим быстрого выбора вкладки свайпом влево/вправо.
+ * - В портрете: свайп ВВЕРХ сразу включает быстрый выбор вкладки (дальше свайп влево/вправо листает).
+ *   Горизонтальные свайпы на кнопке игнорируются.
+ * - В горизонтальном режиме (док справа): свайп ВЛЕВО (внутрь) сразу включает быстрый выбор.
+ *   Вертикальные свайпы и свайпы вправо (сворачивание рейла) не открывают меню.
  */
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.tabsQuickScrubOrPullGesture(
     hapticsEnabled: Boolean,
+    isLandscape: Boolean = false,
     onTap: () -> Unit,
-    onDragDelta: (Float) -> Unit,
-    onDragEnd: (velocityY: Float) -> Unit,
+    onDragDelta: (Float) -> Unit = {},
+    onDragEnd: (velocityY: Float) -> Unit = {},
     onQuickScrubStart: () -> Unit,
     onQuickScrubDeltaX: (Float) -> Unit,
     onQuickScrubEnd: (cancelled: Boolean) -> Unit,
 ): Modifier = composed {
     val view = LocalView.current
     val currentHaptics by rememberUpdatedState(hapticsEnabled)
+    val currentIsLandscape by rememberUpdatedState(isLandscape)
     val currentOnTap by rememberUpdatedState(onTap)
-    val currentOnDragDelta by rememberUpdatedState(onDragDelta)
-    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnQuickScrubStart by rememberUpdatedState(onQuickScrubStart)
     val currentOnQuickScrubDeltaX by rememberUpdatedState(onQuickScrubDeltaX)
     val currentOnQuickScrubEnd by rememberUpdatedState(onQuickScrubEnd)
 
-    pointerInput(Unit) {
-        val holdTimeoutMs = 165L
+    pointerInput(isLandscape) {
         val touchSlopPx = viewConfiguration.touchSlop
-        val quickScrubUpSlopPx = 14.dp.toPx()
-        val cancelDownSlopPx = 28.dp.toPx()
-        val velocityTracker = VelocityTracker()
+        val cancelSlopPx = 28.dp.toPx()
 
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val downId = down.id
             val downPos = down.position
-            velocityTracker.resetTracking()
-            velocityTracker.addPosition(down.uptimeMillis, downPos)
 
-            var releasedEarly = false
-            var movedIntoPullDrag = false
-            var lastPos = downPos
+            var releasedBeforeDrag = false
+            var enteredQuickScrub = false
+            var ignoredOffAxis = false
+            var cancelled = false
 
-            val trigger = withTimeoutOrNull(holdTimeoutMs) {
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == downId } ?: break
-                    if (!change.pressed) {
-                        releasedEarly = true
-                        break
-                    }
-                    lastPos = change.position
-                    velocityTracker.addPosition(change.uptimeMillis, lastPos)
-                    val dx = lastPos.x - downPos.x
-                    val dy = lastPos.y - downPos.y
-                    if (abs(dy) > touchSlopPx && abs(dy) >= abs(dx)) {
-                        movedIntoPullDrag = true
-                        change.consume()
-                        currentOnDragDelta(change.positionChange().y)
-                        break
-                    }
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == downId }
+                if (change == null) {
+                    cancelled = true
+                    break
                 }
-            }
-
-            if (releasedEarly) {
-                if (currentHaptics) {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                if (!change.pressed) {
+                    if (!enteredQuickScrub) releasedBeforeDrag = true
+                    break
                 }
-                currentOnTap()
-                return@awaitEachGesture
-            }
-
-            if (movedIntoPullDrag) {
-                if (currentHaptics) {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                if (change.isConsumed && !enteredQuickScrub) {
+                    ignoredOffAxis = true
+                    break
                 }
-                var cancelled = false
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == downId }
-                    if (change == null) {
-                        cancelled = true
-                        break
-                    }
-                    if (!change.pressed) break
-                    val deltaY = change.positionChange().y
-                    change.consume()
-                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                    currentOnDragDelta(deltaY)
-                }
-                currentOnDragEnd(if (cancelled) 0f else velocityTracker.calculateVelocity().y)
-                return@awaitEachGesture
-            }
 
-            // Таймаут истёк: палец удерживается на кнопке недавних вкладок
-            if (trigger == null) {
-                if (currentHaptics) {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                }
-                var enteredQuickScrub = false
-                var abortedDown = false
-                var cancelled = false
+                val dxFromDown = change.position.x - downPos.x
+                val dyFromDown = change.position.y - downPos.y
 
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == downId }
-                    if (change == null) {
-                        cancelled = true
-                        break
-                    }
-                    if (!change.pressed) break
-                    val dyFromDown = change.position.y - downPos.y
-                    val deltaX = change.positionChange().x
-                    change.consume()
-
-                    if (!enteredQuickScrub) {
-                        if (dyFromDown <= -quickScrubUpSlopPx) {
+                if (!enteredQuickScrub) {
+                    val absDx = abs(dxFromDown)
+                    val absDy = abs(dyFromDown)
+                    if (currentIsLandscape) {
+                        // Horizontal inward swipe (LEFT from right-side rail) triggers quick-scrub immediately
+                        if (dxFromDown < -touchSlopPx && absDx >= absDy) {
                             enteredQuickScrub = true
+                            change.consume()
                             if (currentHaptics) {
                                 view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             }
                             currentOnQuickScrubStart()
-                        } else if (dyFromDown >= cancelDownSlopPx) {
-                            abortedDown = true
+                        } else if (
+                            (dxFromDown > touchSlopPx && absDx >= absDy) ||
+                            (absDy > touchSlopPx && absDy > absDx)
+                        ) {
+                            // Let right-swipe pass through to collapse the side rail; ignore vertical drags
+                            ignoredOffAxis = true
                             break
                         }
-                    } else if (deltaX != 0f) {
+                    } else {
+                        // Vertical swipe (UP from bottom dock) triggers quick-scrub immediately
+                        if (dyFromDown < -touchSlopPx && absDy >= absDx) {
+                            enteredQuickScrub = true
+                            change.consume()
+                            if (currentHaptics) {
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            }
+                            currentOnQuickScrubStart()
+                        } else if (
+                            (dyFromDown > touchSlopPx && absDy >= absDx) ||
+                            (absDx > touchSlopPx && absDx > absDy)
+                        ) {
+                            // Sideways or downward drags must NOT open quick-scrub
+                            ignoredOffAxis = true
+                            break
+                        }
+                    }
+                } else {
+                    val deltaX = change.positionChange().x
+                    change.consume()
+                    val shouldCancel = if (currentIsLandscape) {
+                        dxFromDown >= cancelSlopPx
+                    } else {
+                        dyFromDown >= cancelSlopPx
+                    }
+                    if (shouldCancel) {
+                        cancelled = true
+                        break
+                    }
+                    if (deltaX != 0f) {
                         currentOnQuickScrubDeltaX(deltaX)
                     }
                 }
+            }
 
-                if (enteredQuickScrub) {
-                    currentOnQuickScrubEnd(cancelled)
-                } else if (!cancelled && !abortedDown) {
+            when {
+                enteredQuickScrub -> currentOnQuickScrubEnd(cancelled)
+                releasedBeforeDrag && !ignoredOffAxis && !cancelled -> {
+                    if (currentHaptics) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    }
                     currentOnTap()
                 }
             }

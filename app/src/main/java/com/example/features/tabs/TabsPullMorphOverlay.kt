@@ -6,21 +6,25 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -85,6 +89,7 @@ import com.example.core.model.BrowserTab
 import com.example.core.motion.EwMotion
 import com.example.core.motion.ewPressScale
 import com.example.core.ui.PullMorphSheet
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -104,6 +109,7 @@ fun TabsPullMorphOverlay(
     progress: Float,
     tabsButtonCenterInRoot: Offset,
     isPinnedMode: Boolean = false,
+    isHomeOrigin: Boolean = false,
     immersiveCardsEnabled: Boolean = true,
     hapticsEnabled: Boolean = true,
     openingTabId: String? = null,
@@ -122,7 +128,6 @@ fun TabsPullMorphOverlay(
     restoredTabEvent: Pair<String, Long>? = null,
     modifier: Modifier = Modifier,
 ) {
-    if (progress <= 0.004f) return
     val openP = openingProgress.coerceIn(0f, 1f)
     val sheetAlphaMult = (1f - openP * 1.45f).coerceIn(0f, 1f)
     val sheetScaleMult = 1f + openP * 0.06f
@@ -206,7 +211,57 @@ fun TabsPullMorphOverlay(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    val homeContentReveal = remember { Animatable(0f) }
+    var hasRevealedOnHome by remember { mutableStateOf(false) }
+    val isSheetClosed = progress <= 0.02f
+    val isSheetOpening = progress > 0.02f
+
+    LaunchedEffect(isHomeOrigin, isSheetOpening, isSheetClosed, isQuickScrubbing) {
+        if (!isHomeOrigin) {
+            hasRevealedOnHome = false
+            homeContentReveal.snapTo(1f)
+            return@LaunchedEffect
+        }
+        when {
+            isSheetClosed -> {
+                hasRevealedOnHome = false
+                homeContentReveal.snapTo(0f)
+            }
+            isQuickScrubbing -> {
+                hasRevealedOnHome = true
+                homeContentReveal.snapTo(1f)
+            }
+            isSheetOpening && !hasRevealedOnHome -> {
+                // 1-to-1 match with HOME_PLUS -> SEARCH: let the button morph into the panel first
+                homeContentReveal.snapTo(0f)
+                delay(235L)
+                hasRevealedOnHome = true
+                homeContentReveal.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 310f),
+                )
+            }
+        }
+    }
+
+    val homeCloseFade = if (hasRevealedOnHome) {
+        ((progress - 0.28f) / 0.62f).coerceIn(0f, 1f)
+    } else {
+        1f
+    }
+    val homeVisualReveal = if (isQuickScrubbing) {
+        1f
+    } else {
+        (homeContentReveal.value * homeCloseFade).coerceIn(0f, 1f)
+    }
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isLandscape = maxWidth > maxHeight
+        val useHomeBottomMorph = isHomeOrigin && !isLandscape
+        val ghostAlphaOverride = when {
+            isQuickScrubbing -> 0f
+            useHomeBottomMorph -> (1f - homeVisualReveal).coerceIn(0f, 1f)
+            else -> null
+        }
         PullMorphSheet(
             progress = progress,
             originButtonCenterInRoot = tabsButtonCenterInRoot,
@@ -214,88 +269,138 @@ fun TabsPullMorphOverlay(
             fallbackStartAlignment = if (isPinnedMode) Alignment.Start else Alignment.End,
             desiredHeight = 372.dp,
             testTag = if (isPinnedMode) "pinned_tabs_pull_overlay" else "tabs_pull_overlay",
+            anchorToBottom = isHomeOrigin,
             sheetAlphaMultiplier = sheetAlphaMult,
             sheetScaleMultiplier = sheetScaleMult,
+            ghostIconAlphaOverride = ghostAlphaOverride,
+            alwaysKeepContentMounted = useHomeBottomMorph && (hasRevealedOnHome || isQuickScrubbing),
         ) { contentEase, endWidth ->
-            Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = contentEase
-                    val lift = (1f - contentEase) * with(density) { 22.dp.toPx() }
-                    translationY = lift
-                    val scale = 0.93f + 0.07f * contentEase
-                    scaleX = scale
-                    scaleY = scale
+            val effectiveContentEase = if (useHomeBottomMorph) {
+                homeVisualReveal
+            } else {
+                contentEase
+            }
+            val currentOnDragDelta by rememberUpdatedState(onDragDelta)
+            val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+            val horizontalCloseDrag = remember {
+                Modifier.pointerInput(Unit) {
+                    val velocityTracker = VelocityTracker()
+                    detectHorizontalDragGestures(
+                        onDragStart = { velocityTracker.resetTracking() },
+                        onDragEnd = { currentOnDragEnd(velocityTracker.calculateVelocity().x) },
+                        onDragCancel = { currentOnDragEnd(0f) },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            currentOnDragDelta(dragAmount)
+                        },
+                    )
                 }
-                .padding(top = 12.dp, bottom = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            // Хэндл + заголовок с перетаскиванием вниз обратно в кнопку (с учётом скорости)
-            Column(
+            }
+            val verticalCloseDrag = remember {
+                Modifier.pointerInput(Unit) {
+                    val velocityTracker = VelocityTracker()
+                    detectVerticalDragGestures(
+                        onDragStart = { velocityTracker.resetTracking() },
+                        onDragEnd = { currentOnDragEnd(velocityTracker.calculateVelocity().y) },
+                        onDragCancel = { currentOnDragEnd(0f) },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            currentOnDragDelta(dragAmount)
+                        },
+                    )
+                }
+            }
+
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .pointerInput(Unit) {
-                        val velocityTracker = VelocityTracker()
-                        detectVerticalDragGestures(
-                            onDragStart = { velocityTracker.resetTracking() },
-                            onDragEnd = { onDragEnd(velocityTracker.calculateVelocity().y) },
-                            onDragCancel = { onDragEnd(0f) },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                onDragDelta(dragAmount)
-                            },
-                        )
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = effectiveContentEase
+                        val shift = (1f - effectiveContentEase) * with(density) { 18.dp.toPx() }
+                        if (isLandscape) {
+                            translationX = shift
+                        } else {
+                            translationY = shift
+                        }
+                        val scale = 0.94f + 0.06f * effectiveContentEase
+                        scaleX = scale
+                        scaleY = scale
                     },
-                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
-                        .padding(top = 2.dp, bottom = 4.dp)
-                        .width(34.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .weight(1f)
+                        .fillMaxHeight(),
                 ) {
-                    val titleText = if (isPinnedMode) {
-                        stringResource(R.string.pinned_tabs_title)
-                    } else {
-                        stringResource(R.string.open_tabs_title)
-                    }
-                            Text(
-                                text = "$titleText · ${tabs.size}",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                            )
-                            val closeInteraction = remember { MutableInteractionSource() }
-                            IconButton(
-                                onClick = {
-                                    tick()
-                                    onDismiss()
-                                },
-                                interactionSource = closeInteraction,
-                                modifier = Modifier
-                                    .ewPressScale(closeInteraction, pressedScale = 0.85f)
-                                    .testTag("tabs_close_overlay_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.close_cd),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
+                    val isCompactSheet = maxHeight < 250.dp
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(
+                                start = if (isLandscape) 12.dp else 0.dp,
+                                top = if (isCompactSheet) 6.dp else 12.dp,
+                                bottom = if (isCompactSheet) 6.dp else 10.dp,
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        // Хэндл + заголовок: в портрете тянем вниз, в горизонтальном — вправо обратно к доку
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = if (isLandscape) 0.dp else 12.dp)
+                                .then(if (isLandscape) horizontalCloseDrag else verticalCloseDrag),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            if (!isLandscape) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 2.dp, bottom = 4.dp)
+                                        .width(34.dp)
+                                        .height(4.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)),
                                 )
                             }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val titleText = if (isPinnedMode) {
+                                    stringResource(R.string.pinned_tabs_title)
+                                } else {
+                                    stringResource(R.string.open_tabs_title)
+                                }
+                                Text(
+                                    text = "$titleText · ${tabs.size}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val closeInteraction = remember { MutableInteractionSource() }
+                                IconButton(
+                                    onClick = {
+                                        tick()
+                                        onDismiss()
+                                    },
+                                    interactionSource = closeInteraction,
+                                    modifier = Modifier
+                                        .ewPressScale(closeInteraction, pressedScale = 0.85f)
+                                        .testTag("tabs_close_overlay_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.close_cd),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
-                    }
 
                     if (isPinnedMode && tabs.isEmpty()) {
                         Box(
@@ -377,7 +482,7 @@ fun TabsPullMorphOverlay(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(vertical = 18.dp)
+                                    .padding(vertical = if (isCompactSheet) 6.dp else 18.dp)
                                     .zIndex(-absOffset)
                                     .graphicsLayer {
                                         scaleX = stackScale
@@ -452,6 +557,26 @@ fun TabsPullMorphOverlay(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    }
+                }
+                if (isLandscape) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(40.dp)
+                            .then(horizontalCloseDrag)
+                            .testTag("tabs_landscape_close_handle"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)),
+                        )
+                    }
+                }
             }
         }
 
@@ -463,17 +588,21 @@ fun TabsPullMorphOverlay(
         }
         if (openingTab != null) {
             val expandScale = 1f + openP * 1.45f
-            val liftY = -openP * with(density) { 88.dp.toPx() }
+            val liftY = if (isLandscape) 0f else -openP * with(density) { 88.dp.toPx() }
             val cardAlpha = (1f - ((openP - 0.18f) / 0.82f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = 86.dp),
-                contentAlignment = Alignment.BottomCenter,
+                    .imePadding()
+                    .padding(
+                        bottom = if (isLandscape) 0.dp else 82.dp,
+                        end = if (isLandscape) 68.dp else 0.dp,
+                    ),
+                contentAlignment = if (isLandscape) Alignment.Center else Alignment.BottomCenter,
             ) {
                 Box(
                     modifier = Modifier
-                        .padding(bottom = 42.dp)
+                        .padding(bottom = if (isLandscape) 0.dp else 42.dp)
                         .width(196.dp)
                         .height(228.dp)
                         .graphicsLayer {

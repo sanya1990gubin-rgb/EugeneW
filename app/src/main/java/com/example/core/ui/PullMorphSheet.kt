@@ -8,9 +8,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -20,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -40,14 +43,14 @@ private class OriginHolder {
     var value: Offset = Offset.Zero
 }
 
-private val SheetFinalShape = RoundedCornerShape(32.dp)
-
 /**
- * Общий оптимизированный морфинг-контейнер для вытягиваемых меню (Недавние вкладки, Закрепы, Настройки).
+ * Общий бесшовный морфинг-контейнер для вытягиваемых меню (Недавние вкладки, Закрепы, Настройки).
  *
- * Размер содержимого фиксирован на весь жест, а раскрытие выполняется целиком на GPU через
- * [graphicsLayer] (scaleX/scaleY/translationX/translationY/alpha), чтобы HorizontalPager и списки
- * не переизмерялись и не перерисовывались на каждом кадре.
+ * В отличие от GPU-масштабирования (scaleX/scaleY), контейнер анимирует реальные [width], [height]
+ * и скругление углов [RoundedCornerShape], полностью повторяя морфинг кнопки «+» -> Поиск:
+ * сама кнопка непрерывно превращается в окно без двойного блюра и искажённых углов.
+ * Содержимое внутри измеряется один раз в финальном размере (requiredWidth/requiredHeight) и
+ * мягко раскрывается после расширения подложки, пока силуэт исходной иконки остаётся по центру.
  */
 @Composable
 fun PullMorphSheet(
@@ -58,52 +61,71 @@ fun PullMorphSheet(
     desiredHeight: Dp,
     testTag: String,
     modifier: Modifier = Modifier,
+    anchorToBottom: Boolean = false,
     sheetAlphaMultiplier: Float = 1f,
     sheetScaleMultiplier: Float = 1f,
     ghostIconAlphaOverride: Float? = null,
     alwaysKeepContentMounted: Boolean = false,
     content: @Composable BoxScope.(contentEase: Float, panelWidth: Dp) -> Unit,
 ) {
-    if (progress <= 0.004f || sheetAlphaMultiplier <= 0.004f) return
-
     val density = LocalDensity.current
     val containerOrigin = remember { OriginHolder() }
 
-    val clamped = progress.coerceIn(0f, 1f)
-    val overscroll = (progress - 1f).coerceIn(0f, 0.22f)
-    val dampedOverscroll = overscroll / (1f + overscroll * 2.6f)
-
-    // Двухфазное раскрытие осей: ширина раскрывается чуть быстрее высоты
-    val widthT = 1f - (1f - clamped).pow(2.15f)
-    val heightT = clamped.pow(0.90f)
-    val centerXT = clamped * clamped * (3f - 2f * clamped)
-
-    val surfaceAlpha = ((clamped / 0.11f).coerceIn(0f, 1f)) * sheetAlphaMultiplier.coerceIn(0f, 1f)
-    val ghostIconAlpha = (ghostIconAlphaOverride ?: (1f - (clamped / 0.34f)).coerceIn(0f, 1f)) *
-        sheetAlphaMultiplier.coerceIn(0f, 1f)
-    val ghostIconScale = 1f + clamped * 0.42f
-
-    val rawReveal = ((clamped - 0.18f) / 0.58f).coerceIn(0f, 1f)
-    val contentEase = 1f - (1f - rawReveal).pow(2.3f)
-
+    // Always keep the coordinate tracker mounted so containerOrigin is exact on frame 0 of opening
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
+            .statusBarsPadding()
             .navigationBarsPadding()
             .displayCutoutPadding()
+            .imePadding()
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
                     containerOrigin.value = coords.positionInRoot()
                 }
             },
     ) {
+        if (progress <= 0.004f || sheetAlphaMultiplier <= 0.004f) return@BoxWithConstraints
+
         val totalWidth = maxWidth
         val totalHeight = maxHeight
         val isLandscape = totalWidth > totalHeight
+        val useBottomAnchor = anchorToBottom && !isLandscape
 
-        val dockSpaceBelow = if (isLandscape) 12.dp else 86.dp
-        val maxAllowedHeight = (totalHeight - dockSpaceBelow - if (isLandscape) 16.dp else 28.dp)
-            .coerceAtLeast(if (isLandscape) 200.dp else 240.dp)
+        val clamped = progress.coerceIn(0f, 1f)
+        val overscroll = (progress - 1f).coerceIn(0f, 0.22f)
+        val dampedOverscroll = overscroll / (1f + overscroll * 2.6f)
+
+        // Соответствует темпу SpatialSpringDp (ширина чуть быстрее) и SpatialHeightSpringDp (высота)
+        val widthT = 1f - (1f - clamped).pow(2.15f)
+        val heightT = clamped.pow(0.92f)
+        val centerXT = clamped * clamped * (3f - 2f * clamped)
+        val radiusDp = lerp(29.dp, 32.dp, clamped)
+
+        // На главном экране подложка сразу полностью непрозрачна — мгновенная бесшовная передача кнопки
+        val baseSurfaceAlpha = if (useBottomAnchor) {
+            1f
+        } else {
+            (clamped / 0.10f).coerceIn(0f, 1f)
+        }
+        val surfaceAlpha = baseSurfaceAlpha * sheetAlphaMultiplier.coerceIn(0f, 1f)
+
+        val defaultGhostAlpha = (1f - ((clamped - 0.52f) / 0.36f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        val ghostIconAlpha = (ghostIconAlphaOverride ?: defaultGhostAlpha) *
+            sheetAlphaMultiplier.coerceIn(0f, 1f)
+
+        val rawReveal = ((clamped - 0.32f) / 0.58f).coerceIn(0f, 1f)
+        val contentEase = 1f - (1f - rawReveal).pow(2.2f)
+
+        // На главном экране закрепляем низ строго на 10.dp (один в один как HOME_PLUS -> SEARCH);
+        // на открытых сайтах — над доком (82.dp) и клавиатурой (imePadding).
+        val dockSpaceBelow = when {
+            isLandscape -> 12.dp
+            useBottomAnchor -> 10.dp
+            else -> 82.dp
+        }
+        val maxAllowedHeight = (totalHeight - dockSpaceBelow - if (isLandscape) 12.dp else 14.dp)
+            .coerceAtLeast(if (isLandscape) 150.dp else 160.dp)
         val endWidth = if (isLandscape) {
             (totalWidth - 96.dp).coerceIn(320.dp, 620.dp)
         } else {
@@ -114,19 +136,20 @@ fun PullMorphSheet(
         val startWidth = if (isLandscape) 58.dp else 88.dp
         val startHeight = 58.dp
 
-        val stretchY = 34.dp * dampedOverscroll
-        val pinchX = 8.dp * dampedOverscroll
+        val stretchY = 26.dp * dampedOverscroll
+        val pinchX = 6.dp * dampedOverscroll
 
         val curWidth = (lerp(startWidth, endWidth, widthT) - pinchX).coerceAtLeast(1.dp)
         val curHeight = (lerp(startHeight, endHeight, heightT) + stretchY).coerceAtLeast(1.dp)
 
         val fallbackStartX = when {
-            isLandscape -> 39.dp
+            isLandscape -> totalWidth - 39.dp
             fallbackStartAlignment == Alignment.Start -> 62.dp
             fallbackStartAlignment == Alignment.End -> totalWidth - 62.dp
             else -> totalWidth / 2
         }
-        val fallbackStartY = if (isLandscape) totalHeight / 2 else totalHeight - 43.dp
+        // Exact vertical center of HomeSideShortcutButton: bottom padding 10.dp + half height 29.dp = 39.dp
+        val fallbackStartY = if (isLandscape) totalHeight / 2 else totalHeight - 39.dp
 
         val localStartX = with(density) {
             if (originButtonCenterInRoot != Offset.Zero) {
@@ -144,44 +167,35 @@ fun PullMorphSheet(
         }
 
         val endCenterX = if (isLandscape) {
-            ((totalWidth + 68.dp) / 2).coerceAtMost(totalWidth - endWidth / 2 - 12.dp)
+            ((totalWidth - 68.dp) / 2).coerceAtLeast(endWidth / 2 + 12.dp)
         } else {
             totalWidth / 2
         }
-        val endBottomY = if (isLandscape) {
-            (totalHeight + endHeight) / 2 - (6.dp * dampedOverscroll)
-        } else {
-            totalHeight - dockSpaceBelow - (10.dp * dampedOverscroll)
+        val endBottomY = when {
+            isLandscape -> (totalHeight + endHeight) / 2
+            useBottomAnchor -> totalHeight - dockSpaceBelow
+            else -> totalHeight - dockSpaceBelow - (8.dp * dampedOverscroll)
         }
 
         val curCenterX = lerp(localStartX, endCenterX, centerXT)
         val curBottomY = lerp(localStartBottomY, endBottomY, heightT)
 
-        val endLeftPx = with(density) { (endCenterX - endWidth / 2).toPx() }
-        val endTopPx = with(density) { (endBottomY - endHeight).toPx() }
+        val curLeftPx = with(density) { (curCenterX - curWidth / 2).toPx() }
+        val curTopPx = with(density) { (curBottomY - curHeight).toPx() }
 
-        val targetScaleX = ((curWidth / endWidth).coerceAtLeast(0.05f)) * sheetScaleMultiplier.coerceAtLeast(0.05f)
-        val targetScaleY = ((curHeight / endHeight).coerceAtLeast(0.05f)) * sheetScaleMultiplier.coerceAtLeast(0.05f)
-        val transX = with(density) { (curCenterX - endCenterX).toPx() }
-        val transY = with(density) { (curBottomY - endBottomY).toPx() }
+        val surfaceShape = RoundedCornerShape(radiusDp)
+        val iconTintAlpha = (1f - clamped * 0.16f).coerceIn(0.84f, 1f)
 
         NaturalBlurSurface(
-            shape = SheetFinalShape,
+            shape = surfaceShape,
             elevation = NaturalBlurElevation.Primary,
             modifier = Modifier
-                .offset { IntOffset(endLeftPx.roundToInt(), endTopPx.roundToInt()) }
-                .width(endWidth)
-                .height(endHeight)
+                .offset { IntOffset(curLeftPx.roundToInt(), curTopPx.roundToInt()) }
+                .width(curWidth)
+                .height(curHeight)
                 .graphicsLayer {
-                    transformOrigin = if (isLandscape) {
-                        TransformOrigin(0.08f, 0.5f)
-                    } else {
-                        TransformOrigin(0.5f, 1f)
-                    }
-                    scaleX = targetScaleX
-                    scaleY = targetScaleY
-                    translationX = transX
-                    translationY = transY
+                    scaleX = sheetScaleMultiplier.coerceAtLeast(0.05f)
+                    scaleY = sheetScaleMultiplier.coerceAtLeast(0.05f)
                     alpha = surfaceAlpha
                 }
                 .clickable(
@@ -191,37 +205,34 @@ fun PullMorphSheet(
                 )
                 .testTag(testTag),
         ) {
-            if (alwaysKeepContentMounted || contentEase > 0.02f) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    content(contentEase, endWidth)
-                }
-            }
-        }
-
-        // Иконка исходной кнопки рендерится отдельно, чтобы не искажалась масштабированием панели
-        if (ghostIconAlpha > 0.02f) {
-            val iconBoxSize = 58.dp
-            val iconX = with(density) { (curCenterX - iconBoxSize / 2).toPx() }
-            val iconY = with(density) { (curBottomY - curHeight / 2 - iconBoxSize / 2).toPx() }
             Box(
-                modifier = Modifier
-                    .offset { IntOffset(iconX.roundToInt(), iconY.roundToInt()) }
-                    .size(iconBoxSize),
+                modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = originIcon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .size(26.dp)
-                        .graphicsLayer {
-                            alpha = ghostIconAlpha
-                            scaleX = ghostIconScale
-                            scaleY = ghostIconScale
-                            translationY = -clamped * with(density) { 10.dp.toPx() }
-                        },
-                )
+                if (alwaysKeepContentMounted || contentEase > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .requiredWidth(endWidth)
+                            .requiredHeight(endHeight),
+                    ) {
+                        content(contentEase, endWidth)
+                    }
+                }
+
+                // Силуэт исходной иконки остаётся строго по центру растущей подложки,
+                // один в один как иконка лупы при раскрытии кнопки «+» -> Поиск.
+                if (ghostIconAlpha > 0.01f) {
+                    Icon(
+                        imageVector = originIcon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = iconTintAlpha),
+                        modifier = Modifier
+                            .size(26.dp)
+                            .graphicsLayer {
+                                alpha = ghostIconAlpha
+                            },
+                    )
+                }
             }
         }
     }

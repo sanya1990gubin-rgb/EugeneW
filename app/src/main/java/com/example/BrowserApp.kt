@@ -568,7 +568,7 @@ fun BrowserApp(
     LaunchedEffect(state.isTabsOverlayOpen) {
         val target = if (state.isTabsOverlayOpen) 1f else 0f
         if (kotlin.math.abs(tabsPullProgress.value - target) > 0.01f) {
-            val spec = if (target == 1f) EwMotion.PullMorphOpenSpring else EwMotion.PullMorphCloseSpring
+            val spec = if (target == 1f) EwMotion.SpatialSpringFloat else EwMotion.PullMorphCloseSpring
             tabsPullProgress.animateTo(target, spec)
         }
     }
@@ -576,7 +576,7 @@ fun BrowserApp(
     LaunchedEffect(state.isPinnedTabsOverlayOpen) {
         val target = if (state.isPinnedTabsOverlayOpen) 1f else 0f
         if (kotlin.math.abs(pinnedPullProgress.value - target) > 0.01f) {
-            val spec = if (target == 1f) EwMotion.PullMorphOpenSpring else EwMotion.PullMorphCloseSpring
+            val spec = if (target == 1f) EwMotion.SpatialSpringFloat else EwMotion.PullMorphCloseSpring
             pinnedPullProgress.animateTo(target, spec)
         }
     }
@@ -584,7 +584,7 @@ fun BrowserApp(
     LaunchedEffect(state.isSettingsOverlayOpen) {
         val target = if (state.isSettingsOverlayOpen) 1f else 0f
         if (kotlin.math.abs(settingsPullProgress.value - target) > 0.01f) {
-            val spec = if (target == 1f) EwMotion.PullMorphOpenSpring else EwMotion.PullMorphCloseSpring
+            val spec = if (target == 1f) EwMotion.SpatialSpringFloat else EwMotion.PullMorphCloseSpring
             settingsPullProgress.animateTo(target, spec)
         }
     }
@@ -596,7 +596,7 @@ fun BrowserApp(
             isOpen -> anim.value >= 0.68f
             else -> anim.value >= 0.30f
         }
-        val springSpec = if (shouldOpen) EwMotion.PullMorphOpenSpring else EwMotion.PullMorphCloseSpring
+        val springSpec = if (shouldOpen) EwMotion.SpatialSpringFloat else EwMotion.PullMorphCloseSpring
         if (shouldOpen) {
             viewModel.openSheet(sheet)
             scope.launch { anim.animateTo(1f, springSpec) }
@@ -919,6 +919,7 @@ fun BrowserApp(
                 progress = tabsPullProgress.value,
                 tabsButtonCenterInRoot = tabsButtonCenterInRoot,
                 isPinnedMode = false,
+                isHomeOrigin = activeTab.isHome,
                 immersiveCardsEnabled = state.settings.immersiveCardsEnabled,
                 hapticsEnabled = state.settings.hapticsEnabled,
                 openingTabId = openingTabsTabId,
@@ -951,6 +952,7 @@ fun BrowserApp(
                 progress = pinnedPullProgress.value,
                 tabsButtonCenterInRoot = pinnedButtonCenterInRoot,
                 isPinnedMode = true,
+                isHomeOrigin = activeTab.isHome,
                 immersiveCardsEnabled = state.settings.immersiveCardsEnabled,
                 hapticsEnabled = state.settings.hapticsEnabled,
                 openingTabId = openingPinnedTabId,
@@ -998,6 +1000,7 @@ fun BrowserApp(
                 progress = settingsPullProgress.value,
                 buttonCenterInRoot = if (activeTab.isHome) settingsButtonCenterInRoot else Offset.Zero,
                 fallbackAlignment = settingsFallbackAlign,
+                isHomeOrigin = activeTab.isHome,
                 onDragDelta = handleSettingsDragDelta,
                 onDragEnd = handleSettingsDragEnd,
                 onUpdateSettings = viewModel::updateSettings,
@@ -1159,8 +1162,8 @@ fun BrowserApp(
                         .navigationBarsPadding()
                         .displayCutoutPadding()
                         .padding(
-                            start = if (isLandscapeBanner && !tabsOrPinnedOpen) 82.dp else 14.dp,
-                            end = 14.dp,
+                            start = 14.dp,
+                            end = if (isLandscapeBanner && !tabsOrPinnedOpen) 82.dp else 14.dp,
                             bottom = bottomPadding,
                         ),
                 )
@@ -1177,8 +1180,8 @@ fun BrowserApp(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(
-                            start = if (isLandscapeScreen) 82.dp else 12.dp,
-                            end = 12.dp,
+                            start = 12.dp,
+                            end = if (isLandscapeScreen) 82.dp else 12.dp,
                             bottom = if (isLandscapeScreen) 16.dp else 104.dp,
                         ),
                 )

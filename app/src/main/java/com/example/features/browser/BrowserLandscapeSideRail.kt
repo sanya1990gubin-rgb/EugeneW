@@ -61,8 +61,8 @@ import com.example.core.model.BrowserTab
 import com.example.core.motion.ewPressScale
 
 /**
- * Vertical frosted side rail displayed on the left edge in landscape orientation.
- * Matches the bottom dock aesthetic and supports swipe-left collapse into the edge bookmark.
+ * Vertical frosted side rail displayed on the right edge in landscape orientation.
+ * Matches the bottom dock aesthetic and supports swipe-right collapse into the edge bookmark.
  */
 @Composable
 fun BrowserLandscapeSideRail(
@@ -121,15 +121,6 @@ fun BrowserLandscapeSideRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
-        // Subtle left-edge grip bar hinting swipe-left to fold into edge bookmark
-        Box(
-            modifier = Modifier
-                .width(22.dp)
-                .height(3.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)),
-        )
-
         IconButton(
             onClick = {
                 tick()
@@ -198,7 +189,7 @@ fun BrowserLandscapeSideRail(
             }
         }
 
-        // Recent tabs badge button — preserves hold + drag-up quick scrub gesture
+        // Recent tabs badge button — swipe inward (left) to enter instant quick scrub
         Box(
             modifier = Modifier
                 .size(48.dp)
@@ -216,6 +207,7 @@ fun BrowserLandscapeSideRail(
                 .clip(CircleShape)
                 .tabsQuickScrubOrPullGesture(
                     hapticsEnabled = hapticsEnabled,
+                    isLandscape = true,
                     onTap = onTabsClick,
                     onDragDelta = onTabsDragDelta,
                     onDragEnd = onTabsDragEnd,

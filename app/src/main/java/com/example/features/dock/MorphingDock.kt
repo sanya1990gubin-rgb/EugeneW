@@ -24,9 +24,11 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -337,6 +339,12 @@ fun MorphingDock(
         val maxWidthPx = with(density) { maxWidth.toPx() }
         val maxHeightPx = with(density) { maxHeight.toPx() }
         val isLandscape = maxWidth > maxHeight
+        val isImeOpen = WindowInsets.ime.getBottom(density) > 0
+        val railImeHideFraction by animateFloatAsState(
+            targetValue = if (isLandscape && isImeOpen && visualState == DockVisualState.BAR) 1f else 0f,
+            animationSpec = EwMotion.SpatialSpringFloat,
+            label = "landscape_rail_ime_hide",
+        )
         val railWidthDp = 58.dp
         val railHeightDp = 236.dp.coerceAtMost((maxHeight - 24.dp).coerceAtLeast(180.dp))
         val railMarginPx = with(density) { 10.dp.toPx() }
@@ -371,7 +379,7 @@ fun MorphingDock(
 
         val targetRestX = when {
             visualState == DockVisualState.BAR && isLandscape ->
-                railWPx / 2f + railMarginPx - maxWidthPx / 2f
+                maxWidthPx / 2f - railWPx / 2f - railMarginPx
             visualState == DockVisualState.ORB -> {
                 val minCx = orbPx / 2f + sideMarginPx
                 val maxCx = (maxWidthPx - orbPx / 2f - sideMarginPx).coerceAtLeast(minCx)
@@ -592,26 +600,32 @@ fun MorphingDock(
                     },
                     onDragEnd = {
                         val vx = velocityTracker.calculateVelocity().x
-                        val shouldCollapse = railSwipeDragX <= -railCollapseThresholdPx || vx < -320f
+                        val shouldCollapse = railSwipeDragX >= railCollapseThresholdPx || vx > 320f
                         railSwipeDragX = 0f
                         if (shouldCollapse) {
                             if (currentHapticsEnabled) {
                                 view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             }
                             orbYFraction = 0.50f
-                            currentOnDockPinStateChange(DockPinState.EDGE_LEFT)
+                            currentOnDockPinStateChange(DockPinState.EDGE_RIGHT)
                         }
                     },
                     onDragCancel = { railSwipeDragX = 0f },
                     onHorizontalDrag = { change, dragAmount ->
                         change.consume()
                         velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        railSwipeDragX = (railSwipeDragX + dragAmount).coerceIn(-railCollapseThresholdPx * 2f, 16f)
+                        railSwipeDragX = (railSwipeDragX + dragAmount).coerceIn(-16f, railCollapseThresholdPx * 2f)
                     },
                 )
             }
         } else {
             Modifier
+        }
+
+        val maxHomePull = if (visualState == DockVisualState.HOME_PLUS) {
+            maxOf(tabsPullProgress, pinnedPullProgress, settingsPullProgress).coerceIn(0f, 1f)
+        } else {
+            0f
         }
 
         val containerModifier = Modifier
@@ -624,17 +638,34 @@ fun MorphingDock(
                 } else {
                     0f
                 }
+                val imeHideShiftX = if (isLandscapeRail) {
+                    railImeHideFraction * (railWPx + railMarginPx + with(density) { 48.dp.toPx() })
+                } else {
+                    0f
+                }
                 translationX = restAnimX.value + orbDragDeltaX + edgePullDeltaX * 0.65f +
-                    if (isLandscapeRail) animatedRailSwipeX * 0.85f else 0f
+                    (if (isLandscapeRail) animatedRailSwipeX * 0.85f else 0f) +
+                    imeHideShiftX
                 translationY = restAnimY.value + orbDragDeltaY + edgePullDeltaY * 0.65f + animatedSheetDragOffset.coerceAtLeast(0f)
+                val homePlusHideT = if (visualState == DockVisualState.HOME_PLUS) {
+                    (maxHomePull * 2.8f).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                if (isLandscapeRail) {
+                    alpha = (1f - railImeHideFraction * 1.15f).coerceIn(0f, 1f)
+                } else if (visualState == DockVisualState.HOME_PLUS) {
+                    alpha = 1f - homePlusHideT
+                }
+                val homePlusHideScale = 1f - homePlusHideT * 0.22f
                 val sheetShrink = 1f - sheetDragProgress * 0.045f
                 val orbLiftScale = if (isOrbDragging) 1.12f else 1f
                 val edgeScaleX = 1f + sideEdgeStretchRatio * 0.22f - topEdgeStretchRatio * 0.06f - swipeProgress * 0.18f
                 val edgeScaleY = 1f - sideEdgeStretchRatio * 0.06f + topEdgeStretchRatio * 0.22f - swipeProgress * 0.14f
-                scaleX = (sheetShrink * orbLiftScale * edgeScaleX).coerceAtLeast(0.65f)
-                scaleY = (sheetShrink * orbLiftScale * edgeScaleY).coerceAtLeast(0.65f)
+                scaleX = (sheetShrink * orbLiftScale * edgeScaleX * homePlusHideScale).coerceAtLeast(0.65f)
+                scaleY = (sheetShrink * orbLiftScale * edgeScaleY * homePlusHideScale).coerceAtLeast(0.65f)
                 if (isLandscape && mode.isExpanded) {
-                    transformOrigin = TransformOrigin(0.18f, 0.5f)
+                    transformOrigin = TransformOrigin(0.82f, 0.5f)
                 }
             }
             .then(landscapeRailSwipeModifier)
@@ -1521,6 +1552,16 @@ private fun HomeSideShortcutButton(
         HomeShortcut.PINNED_TABS -> pinnedPullProgress.coerceIn(0f, 1f)
         else -> 0f
     }
+    val maxAnyPull = maxOf(
+        tabsPullProgress.coerceIn(0f, 1f),
+        pinnedPullProgress.coerceIn(0f, 1f),
+        settingsPullProgress.coerceIn(0f, 1f),
+    )
+    val otherPullHideT = if (activePull <= 0.002f) {
+        (maxAnyPull * 2.8f).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
 
     val badgeCount = when (shortcut) {
         HomeShortcut.RECENT_TABS -> if (tabsCount > 1) tabsCount else 0
@@ -1567,12 +1608,18 @@ private fun HomeSideShortcutButton(
                     }
                 }
                 .graphicsLayer {
-                    // Мягкая передача: кнопка плавно уходит, отдавая свой силуэт растущей карточке
-                    translationY = -activePull * 10f
-                    val scale = (1f - activePull * 0.14f) * bounceScale
-                    scaleX = scale
-                    scaleY = scale
-                    alpha = (1f - activePull * 2.1f).coerceIn(0f, 1f)
+                    // Активная кнопка мгновенно отдаёт себя PullMorphSheet (та же позиция, 88x58, radius 29.dp, иконка 26.dp),
+                    // а соседняя кнопка мягко уходит назад, повторяя поведение при нажатии на «+».
+                    if (activePull > 0.002f) {
+                        alpha = 0f
+                        scaleX = bounceScale
+                        scaleY = bounceScale
+                    } else {
+                        alpha = 1f - otherPullHideT
+                        val hideScale = (1f - otherPullHideT * 0.22f) * bounceScale
+                        scaleX = hideScale
+                        scaleY = hideScale
+                    }
                 }
                 .ewPressScale(interaction, pressedScale = 0.88f)
                 .then(
