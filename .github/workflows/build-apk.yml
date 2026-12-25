@@ -70,7 +70,18 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+        run: |
+          set +e
+          ./gradlew :app:assembleDebug --no-daemon --console=plain 2>&1 | tee gradle-build.log
+          BUILD_EXIT=${PIPESTATUS[0]}
+          set -e
+          if [ "$BUILD_EXIT" -ne 0 ]; then
+            echo ""
+            echo "===== ERROR SUMMARY ====="
+            grep -nE "FAILED|FAILURE:|What went wrong:|Caused by:|^e: " gradle-build.log -A 3 || tail -n 80 gradle-build.log
+            echo "========================="
+            exit "$BUILD_EXIT"
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

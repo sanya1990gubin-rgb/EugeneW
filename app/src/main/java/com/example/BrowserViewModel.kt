@@ -364,7 +364,7 @@ class BrowserViewModel(
                 }
                 if (expiredTabId != null && pendingDestroyTabId == expiredTabId) {
                     pendingDestroyTabId = null
-                    _pendingCommand.value = EngineCommand.DestroyTab(expiredTabId!!)
+                    _pendingCommand.value = EngineCommand.DestroyTab(expiredTabId)
                 }
             }
         } else {
