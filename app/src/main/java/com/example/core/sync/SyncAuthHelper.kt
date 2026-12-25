@@ -11,7 +11,6 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -45,15 +44,22 @@ object SyncAuthHelper {
         )
     }
 
+    private fun resolveDefaultWebClientId(context: Context): String = runCatching {
+        val resId = context.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            context.packageName,
+        )
+        if (resId != 0) context.getString(resId) else ""
+    }.getOrNull().orEmpty()
+
     suspend fun attemptAutoSignIn(context: Context): SyncAuthState? {
         val activity = context.findActivity() ?: return null
         val existing = Firebase.auth.currentUser
         if (existing != null) {
             return currentAuthState()
         }
-        val webClientId = runCatching {
-            context.getString(R.string.default_web_client_id)
-        }.getOrNull().orEmpty()
+        val webClientId = resolveDefaultWebClientId(context)
         if (webClientId.isBlank()) return null
 
         return try {
@@ -93,9 +99,7 @@ object SyncAuthHelper {
     suspend fun signInWithGoogle(context: Context): Result<SyncAuthState> {
         val activity = context.findActivity()
             ?: return Result.failure(IllegalStateException("Не удалось найти экран для входа"))
-        val webClientId = runCatching {
-            context.getString(R.string.default_web_client_id)
-        }.getOrNull().orEmpty()
+        val webClientId = resolveDefaultWebClientId(context)
         if (webClientId.isBlank()) {
             return Result.failure(IllegalStateException("Вход Google не настроен (missing client id)"))
         }
