@@ -271,11 +271,11 @@ fun SearchPanelContent(
         animationSpec = tween(durationMillis = 160),
         label = "search_link_menu_backdrop_blur",
     )
-    val panelBackdropBlurPx = with(density) { panelBackdropBlurDp.toPx() }
+    val panelBackdropBlurPx = ((with(density) { panelBackdropBlurDp.toPx() } / 2f).toInt() * 2).toFloat()
     val panelBackdropBlurEffect = remember(panelBackdropBlurPx, settings.lowEndDeviceMode) {
         if (!settings.lowEndDeviceMode &&
             NaturalBlurDefaults.supportsHardwareBlur &&
-            panelBackdropBlurPx > 0.5f
+            panelBackdropBlurPx >= 2f
         ) {
             android.graphics.RenderEffect.createBlurEffect(
                 panelBackdropBlurPx,

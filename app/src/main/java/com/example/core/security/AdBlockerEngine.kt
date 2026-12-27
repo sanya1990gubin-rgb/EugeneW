@@ -236,38 +236,65 @@ object AdBlockerEngine {
         "syndication.",
     )
 
+    private val adHostSet: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        adDomains.filterTo(HashSet()) { !it.contains('/') }
+    }
+
+    private val adPathPatterns: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        adDomains.filter { it.contains('/') }
+    }
+
+    private fun matchesDomainSuffix(host: String, domainSet: Set<String>): Boolean {
+        if (host in domainSet) return true
+        var dotIdx = host.indexOf('.')
+        while (dotIdx > 0 && dotIdx + 1 < host.length) {
+            val candidate = host.substring(dotIdx + 1)
+            if (candidate in domainSet) return true
+            dotIdx = host.indexOf('.', dotIdx + 1)
+        }
+        return false
+    }
+
     fun isBlockedAdRequest(
         requestHost: String?,
         requestPath: String?,
         pageHost: String?,
     ): Boolean {
+        val pageRoot = pageHost?.let { BrowserSecurity.extractRegistrableDomainFromHost(it) }
+        return isBlockedAdRequestPrecomputed(requestHost, requestPath, pageRoot)
+    }
+
+    fun isBlockedAdRequestPrecomputed(
+        requestHost: String?,
+        requestPath: String?,
+        pageRootDomain: String?,
+    ): Boolean {
         val req = requestHost?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
         if (req.isEmpty()) return false
 
-        val reqRoot = BrowserSecurity.extractRegistrableDomainFromHost(req)
-        val pageRoot = pageHost?.let { BrowserSecurity.extractRegistrableDomainFromHost(it) }
-        val isSameSite = !pageRoot.isNullOrEmpty() && reqRoot == pageRoot
-        if (isSameSite) return false
-
-        for (blocked in adDomains) {
-            if (blocked.contains('/')) continue
-            if (req == blocked || req.endsWith(".$blocked")) {
-                return true
-            }
+        if (!pageRootDomain.isNullOrEmpty()) {
+            val reqRoot = BrowserSecurity.extractRegistrableDomainFromHost(req)
+            if (reqRoot == pageRootDomain) return false
         }
 
-        if (adSubdomainPrefixes.any { req.startsWith(it) }) {
+        if (matchesDomainSuffix(req, adHostSet)) {
             return true
         }
 
-        val path = requestPath?.lowercase(Locale.ROOT).orEmpty()
-        if (path.isNotEmpty()) {
-            val fullHostPath = "$req$path"
-            if (adDomains.any { it.contains('/') && fullHostPath.contains(it) }) {
-                return true
+        for (i in 0 until adSubdomainPrefixes.size) {
+            if (req.startsWith(adSubdomainPrefixes[i])) return true
+        }
+
+        if (!requestPath.isNullOrEmpty()) {
+            val path = requestPath.lowercase(Locale.ROOT)
+            if (adPathPatterns.isNotEmpty()) {
+                val fullHostPath = "$req$path"
+                for (i in 0 until adPathPatterns.size) {
+                    if (fullHostPath.contains(adPathPatterns[i])) return true
+                }
             }
-            if (thirdPartyAdPathTokens.any { path.contains(it) }) {
-                return true
+            for (i in 0 until thirdPartyAdPathTokens.size) {
+                if (path.contains(thirdPartyAdPathTokens[i])) return true
             }
         }
 
@@ -276,7 +303,7 @@ object AdBlockerEngine {
 
     fun isBlockedPopunderNavigation(url: String?): Boolean {
         val host = BrowserSecurity.extractHost(url)?.lowercase(Locale.ROOT) ?: return false
-        return popunderNavigationDomains.any { host == it || host.endsWith(".$it") }
+        return matchesDomainSuffix(host, popunderNavigationDomains)
     }
 
     /**
@@ -439,26 +466,31 @@ object AdBlockerEngine {
             ensureStyle();
             var removedFullscreen = false;
             try {
-              var candidates = document.querySelectorAll('iframe, div, section, aside, a, amp-ad, amp-sticky-ad');
-              var max = Math.min(candidates.length, 480);
-              for (var i = 0; i < max; i++) {
-                var el = candidates[i];
+              var ampNodes = document.querySelectorAll('amp-ad, amp-sticky-ad');
+              for (var a = 0; a < ampNodes.length; a++) {
+                ampNodes[a].remove();
+              }
+              var iframes = document.querySelectorAll('iframe');
+              var maxIf = Math.min(iframes.length, 40);
+              for (var f = 0; f < maxIf; f++) {
+                var fr = iframes[f];
+                var src = (fr.getAttribute('src') || '') + ' ' + (fr.id || '') + ' ' + (fr.name || '') + ' ' + (typeof fr.className === 'string' ? fr.className : '');
+                if (adHintRe.test(src)) {
+                  fr.remove();
+                }
+              }
+              // Avoid forcing getComputedStyle on hundreds of normal DOM nodes:
+              // only inspect elements with inline fixed/z-index hints or ad-like id/class.
+              var overlayCandidates = document.querySelectorAll('[style*="z-index"], [style*="position:fixed"], [style*="position: fixed"], [id*="ad"], [class*="ad-"], [class*="reklama"], [class*="interstitial"], [class*="vignette"]');
+              var maxOv = Math.min(overlayCandidates.length, 64);
+              for (var i = 0; i < maxOv; i++) {
+                var el = overlayCandidates[i];
                 if (!el || el.nodeType !== 1) continue;
                 var tag = el.tagName;
-                if (tag === 'AMP-AD' || tag === 'AMP-STICKY-AD') {
-                  el.remove();
-                  continue;
-                }
-                if (tag === 'IFRAME') {
-                  var src = (el.getAttribute('src') || '') + ' ' + (el.getAttribute('id') || '') + ' ' + (el.getAttribute('name') || '') + ' ' + (el.getAttribute('class') || '');
-                  if (adHintRe.test(src)) {
-                    el.remove();
-                  }
-                  continue;
-                }
+                if (tag !== 'DIV' && tag !== 'SECTION' && tag !== 'ASIDE' && tag !== 'A') continue;
+                var idCls = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('aria-label') || '');
                 var st = window.getComputedStyle(el);
                 if (st.position !== 'fixed' && st.position !== 'absolute') continue;
-                var idCls = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('aria-label') || '');
                 var z = parseInt(st.zIndex, 10);
                 if (isTransparentClickShield(el, st)) {
                   el.remove();
@@ -494,13 +526,22 @@ object AdBlockerEngine {
           sweep();
 
           var debounceTimer = null;
+          var mutationSweeps = 0;
           if (typeof MutationObserver !== 'undefined' && document.documentElement) {
             var observer = new MutationObserver(function() {
-              if (debounceTimer) return;
+              if (debounceTimer || mutationSweeps >= 8) return;
               debounceTimer = setTimeout(function() {
                 debounceTimer = null;
-                sweep();
-              }, 260);
+                mutationSweeps++;
+                if (typeof window.requestIdleCallback === 'function') {
+                  window.requestIdleCallback(sweep, { timeout: 600 });
+                } else {
+                  sweep();
+                }
+                if (mutationSweeps >= 8) {
+                  observer.disconnect();
+                }
+              }, 1200);
             });
             observer.observe(document.documentElement, { childList: true, subtree: true });
           }

@@ -83,7 +83,8 @@ class ChromiumWebViewPool(
     private val desktopFlags = mutableMapOf<String, Boolean>()
     private val defaultUserAgents = mutableMapOf<String, String>()
     private val sslErrorsByTab = mutableMapOf<String, Boolean>()
-    private val currentMainHostByTab = mutableMapOf<String, String>()
+    private val currentMainHostByTab = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val currentMainRootByTab = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val redirectGuard = RedirectChainGuard()
 
     private val pendingWebPermissionRequests =
@@ -91,8 +92,20 @@ class ChromiumWebViewPool(
     private val pendingGeoRequests =
         mutableMapOf<String, Pair<String, GeolocationPermissions.Callback>>()
 
+    @Volatile
     private var currentSettings: BrowserSettings = BrowserSettings()
+
+    @Volatile
     private var currentSitePolicies: Map<String, SiteSecurityPolicy> = emptyMap()
+
+    @Volatile
+    private var lastBlockedEmitUptimeMs: Long = 0L
+
+    private val emptyResponseBytes = ByteArray(0)
+    private var snapshotPoolIdx = 0
+    private val snapshotPool = arrayOfNulls<Bitmap>(2)
+    private val snapshotCanvas = Canvas()
+    private var activeTabId: String? = null
 
     private val _visualRevision = MutableStateFlow(0)
     val visualRevision: StateFlow<Int> = _visualRevision.asStateFlow()
@@ -131,7 +144,12 @@ class ChromiumWebViewPool(
     }
 
     private fun incrementBlockedAds() {
-        _blockedAdsCount.value = blockedAdsCounter.incrementAndGet()
+        val count = blockedAdsCounter.incrementAndGet()
+        val now = SystemClock.uptimeMillis()
+        if (now - lastBlockedEmitUptimeMs >= 250L) {
+            lastBlockedEmitUptimeMs = now
+            _blockedAdsCount.value = count
+        }
     }
 
     private fun policyForUrl(url: String?): SiteSecurityPolicy? {
@@ -431,20 +449,26 @@ class ChromiumWebViewPool(
                 ): WebResourceResponse? {
                     val req = request ?: return null
                     if (req.isForMainFrame) return null
-                    val reqHost = req.url?.host ?: return null
-                    val reqPath = req.url?.path
-                    val pageHost = currentMainHostByTab[tabId]
-                    val pageUrl = pageHost?.let { "https://$it" }
-                    val blockAd = effectiveBlockAds(pageUrl) &&
-                        AdBlockerEngine.isBlockedAdRequest(reqHost, reqPath, pageHost)
-                    val blockTracker = effectiveBlockTrackers(pageUrl) &&
-                        TrackerBlocklist.isBlockedTracker(reqHost, pageHost)
+                    val reqUrl = req.url ?: return null
+                    val reqHost = reqUrl.host ?: return null
+                    val pageRoot = currentMainRootByTab[tabId]
+                    val policy = if (!pageRoot.isNullOrEmpty()) currentSitePolicies[pageRoot] else null
+                    val settings = currentSettings
+                    val shouldBlockAds = policy?.blockAdsOverride ?: settings.blockAds
+                    val shouldBlockTrackers = policy?.blockTrackersOverride ?: settings.blockTrackers
+                    if (!shouldBlockAds && !shouldBlockTrackers) return null
+
+                    val reqPath = reqUrl.path
+                    val blockAd = shouldBlockAds &&
+                        AdBlockerEngine.isBlockedAdRequestPrecomputed(reqHost, reqPath, pageRoot)
+                    val blockTracker = !blockAd && shouldBlockTrackers &&
+                        TrackerBlocklist.isBlockedTrackerPrecomputed(reqHost, pageRoot)
                     if (blockAd || blockTracker) {
                         if (blockAd) incrementBlockedAds()
                         return WebResourceResponse(
                             "text/plain",
                             "UTF-8",
-                            ByteArrayInputStream(ByteArray(0)),
+                            ByteArrayInputStream(emptyResponseBytes),
                         )
                     }
                     return null
@@ -494,6 +518,7 @@ class ChromiumWebViewPool(
                     val host = BrowserSecurity.extractHost(target)
                     if (!host.isNullOrBlank()) {
                         currentMainHostByTab[tabId] = host
+                        currentMainRootByTab[tabId] = BrowserSecurity.extractRegistrableDomainFromHost(host)
                     }
 
                     // Блокируем серверный 302-даунгрейд с HTTPS на HTTP при включённом HTTPS-Only
@@ -580,10 +605,10 @@ class ChromiumWebViewPool(
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     callbacks.onProgressChanged(tabId, newProgress)
-                    if (newProgress == 35 || newProgress == 70 || newProgress == 100) {
+                    if (newProgress == 100) {
                         injectCosmeticAdBlockIfEnabled(view, view?.url)
-                    }
-                    if (newProgress >= 100 || newProgress % 25 == 0) {
+                        notifyVisualChanged()
+                    } else if (newProgress == 50) {
                         notifyVisualChanged()
                     }
                 }
@@ -842,21 +867,53 @@ class ChromiumWebViewPool(
         }
     }
 
+    fun setActiveTab(tabId: String) {
+        val prevId = activeTabId
+        if (prevId != null && prevId != tabId) {
+            try {
+                webViews[prevId]?.onPause()
+            } catch (_: Exception) {
+            }
+        }
+        activeTabId = tabId
+        try {
+            webViews[tabId]?.onResume()
+        } catch (_: Exception) {
+        }
+    }
+
     fun captureSnapshot(tabId: String, scale: Float = 0.5f): Bitmap? {
         val wv = webViews[tabId] ?: return null
         val w = wv.width
         val h = wv.height
         if (w <= 0 || h <= 0) return null
         return try {
-            val safeScale = scale.coerceIn(0.15f, 0.75f)
-            val maxW = if (safeScale <= 0.3f) 320 else 540
-            val maxH = if (safeScale <= 0.3f) 640 else 960
+            val safeScale = scale.coerceIn(0.12f, 0.75f)
+            val isLowResBlur = safeScale <= 0.25f
+            val maxW = if (isLowResBlur) 192 else 540
+            val maxH = if (isLowResBlur) 384 else 960
             val bmpW = (w * safeScale).toInt().coerceIn(1, maxW)
             val bmpH = (h * safeScale).toInt().coerceIn(1, maxH)
-            val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            canvas.scale(bmpW.toFloat() / w.toFloat(), bmpH.toFloat() / h.toFloat())
-            wv.draw(canvas)
+            val bitmap = if (isLowResBlur) {
+                val idx = snapshotPoolIdx
+                snapshotPoolIdx = (idx + 1) and 1
+                val existing = snapshotPool[idx]
+                if (existing != null && !existing.isRecycled && existing.width == bmpW && existing.height == bmpH) {
+                    existing
+                } else {
+                    Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.RGB_565).also {
+                        snapshotPool[idx] = it
+                    }
+                }
+            } else {
+                Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            }
+            snapshotCanvas.setBitmap(bitmap)
+            snapshotCanvas.save()
+            snapshotCanvas.scale(bmpW.toFloat() / w.toFloat(), bmpH.toFloat() / h.toFloat())
+            wv.draw(snapshotCanvas)
+            snapshotCanvas.restore()
+            snapshotCanvas.setBitmap(null)
             bitmap
         } catch (_: Exception) {
             null
@@ -883,7 +940,9 @@ class ChromiumWebViewPool(
         redirectGuard.clearTab(tabId)
         sslErrorsByTab.remove(tabId)
         currentMainHostByTab.remove(tabId)
+        currentMainRootByTab.remove(tabId)
         lastTapByTab.remove(tabId)
+        if (activeTabId == tabId) activeTabId = null
         val wv = webViews.remove(tabId) ?: return
         desktopFlags.remove(tabId)
         defaultUserAgents.remove(tabId)
@@ -895,6 +954,8 @@ class ChromiumWebViewPool(
     fun destroyAll() {
         exitFullscreenVideo()
         webViews.keys.toList().forEach(::destroyTab)
+        snapshotPool[0] = null
+        snapshotPool[1] = null
         pendingWebPermissionRequests.values.forEach { (req, _) ->
             try { req.deny() } catch (_: Exception) {}
         }
@@ -954,7 +1015,7 @@ fun ChromiumWebViewHost(
                         target.loadUrl(it)
                     }
                 }
-                target.onResume()
+                pool.setActiveTab(tabId)
             }
         },
     )

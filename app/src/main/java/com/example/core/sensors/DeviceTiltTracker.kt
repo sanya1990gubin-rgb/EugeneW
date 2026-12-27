@@ -11,8 +11,9 @@ import android.view.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -24,8 +25,10 @@ import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.exp
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 @Immutable
 data class DeviceTiltState(
@@ -33,6 +36,26 @@ data class DeviceTiltState(
     val rollDeg: Float = 0f,
     val twistDeg: Float = 0f,
 )
+
+/**
+ * Хранилище углов наклона для отложенного чтения строго внутри `graphicsLayer { ... }`:
+ * обновление гироскопа на 100–200 Гц вызывает **0 рекомпозиций** главного экрана.
+ */
+@Stable
+class DeviceTiltStateHolder {
+    var pitchDeg by mutableFloatStateOf(0f)
+        internal set
+    var rollDeg by mutableFloatStateOf(0f)
+        internal set
+    var twistDeg by mutableFloatStateOf(0f)
+        internal set
+
+    internal fun reset() {
+        pitchDeg = 0f
+        rollDeg = 0f
+        twistDeg = 0f
+    }
+}
 
 private const val RAD_TO_DEG = (180.0 / PI).toFloat()
 
@@ -50,13 +73,23 @@ private const val RAD_TO_DEG = (180.0 / PI).toFloat()
  */
 @Composable
 fun rememberDeviceTiltState(enabled: Boolean): DeviceTiltState {
+    val holder = rememberDeviceTiltHolder(enabled)
+    return DeviceTiltState(
+        pitchDeg = holder.pitchDeg,
+        rollDeg = holder.rollDeg,
+        twistDeg = holder.twistDeg,
+    )
+}
+
+@Composable
+fun rememberDeviceTiltHolder(enabled: Boolean): DeviceTiltStateHolder {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var state by remember { mutableStateOf(DeviceTiltState()) }
+    val holder = remember { DeviceTiltStateHolder() }
 
     DisposableEffect(context, lifecycleOwner, enabled) {
         if (!enabled) {
-            state = DeviceTiltState()
+            holder.reset()
             return@DisposableEffect onDispose { }
         }
 
@@ -106,28 +139,40 @@ fun rememberDeviceTiltState(enabled: Boolean): DeviceTiltState {
             }
             lastTimestampNanos = timestampNanos
 
-            // Мягкая мёртвая зона убирает микродрожание в руке и на столе
-            val deadzone = 0.45f
-            val targetPitch = if (abs(rawPitchDeg) < deadzone) 0f else rawPitchDeg.coerceIn(-36f, 36f)
-            val targetRoll = if (abs(rawRollDeg) < deadzone) 0f else rawRollDeg.coerceIn(-36f, 36f)
-            val targetTwist = if (abs(rawTwistDeg) < deadzone) 0f else rawTwistDeg.coerceIn(-16f, 16f)
+            // Плавная субградусная мёртвая зона без резкого «щелчка» у нуля
+            fun applySoftDeadzoneAndLimit(angleDeg: Float, deadzone: Float, linearLimit: Float, maxLimit: Float): Float {
+                val a = abs(angleDeg)
+                if (a <= deadzone) return 0f
+                val shifted = a - deadzone
+                val clamped = if (shifted <= linearLimit) {
+                    shifted
+                } else {
+                    val knee = (maxLimit - linearLimit).coerceAtLeast(1f)
+                    linearLimit + knee * tanh((shifted - linearLimit) / knee)
+                }
+                return clamped * sign(angleDeg)
+            }
 
-            // Временная константа ~68 мс: мгновенный, но бархатистый отклик на 120 Гц экранах
-            val alpha = (1f - exp(-dtSec / 0.068f)).coerceIn(0.04f, 0.65f)
+            // Точное 1:1 отслеживание поворота телефона вплоть до 62° по осям X/Y (мягкий предел 76°)
+            // и до 40° по оси Z (мягкий предел 52°), чтобы логотип не исчезал «ребром» на 90°.
+            val targetPitch = applySoftDeadzoneAndLimit(rawPitchDeg, deadzone = 0.25f, linearLimit = 62f, maxLimit = 76f)
+            val targetRoll = applySoftDeadzoneAndLimit(rawRollDeg, deadzone = 0.25f, linearLimit = 62f, maxLimit = 76f)
+            val targetTwist = applySoftDeadzoneAndLimit(rawTwistDeg, deadzone = 0.35f, linearLimit = 40f, maxLimit = 52f)
+
+            // Быстрая, но бархатная постоянная времени ~38 мс — логотип словно «приклеен» к взгляду на 120 Гц
+            val alpha = (1f - exp(-dtSec / 0.038f)).coerceIn(0.06f, 0.78f)
             smoothPitch += (targetPitch - smoothPitch) * alpha
             smoothRoll += (targetRoll - smoothRoll) * alpha
             smoothTwist += (targetTwist - smoothTwist) * alpha
 
-            // Обновляем Compose-состояние только при заметном изменении угла (меньше рекомпозиций)
-            if (abs(smoothPitch - state.pitchDeg) > 0.03f ||
-                abs(smoothRoll - state.rollDeg) > 0.03f ||
-                abs(smoothTwist - state.twistDeg) > 0.03f
+            // Обновляем только при заметном изменении угла (чтение строго в graphicsLayer -> 0 рекомпозиций)
+            if (abs(smoothPitch - holder.pitchDeg) > 0.03f ||
+                abs(smoothRoll - holder.rollDeg) > 0.03f ||
+                abs(smoothTwist - holder.twistDeg) > 0.03f
             ) {
-                state = DeviceTiltState(
-                    pitchDeg = smoothPitch,
-                    rollDeg = smoothRoll,
-                    twistDeg = smoothTwist,
-                )
+                holder.pitchDeg = smoothPitch
+                holder.rollDeg = smoothRoll
+                holder.twistDeg = smoothTwist
             }
         }
 
@@ -298,9 +343,9 @@ fun rememberDeviceTiltState(enabled: Boolean): DeviceTiltState {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             stopListening()
-            state = DeviceTiltState()
+            holder.reset()
         }
     }
 
-    return state
+    return holder
 }

@@ -89,25 +89,33 @@ object TrackerBlocklist {
         "mail.ru/tracker"
     )
 
+    private val trackerHostSet: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        trackerDomains.filterTo(HashSet()) { !it.contains('/') }
+    }
+
     /**
      * Returns true if [requestHost] matches a known tracker domain and is not
      * same-site with [pageHost] (never blocks first-party resources).
      */
     fun isBlockedTracker(requestHost: String?, pageHost: String?): Boolean {
+        val pageRoot = pageHost?.let { BrowserSecurity.extractRegistrableDomainFromHost(it) }
+        return isBlockedTrackerPrecomputed(requestHost, pageRoot)
+    }
+
+    fun isBlockedTrackerPrecomputed(requestHost: String?, pageRootDomain: String?): Boolean {
         val req = requestHost?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
         if (req.isEmpty()) return false
 
-        val reqRoot = BrowserSecurity.extractRegistrableDomainFromHost(req)
-        val pageRoot = pageHost?.let { BrowserSecurity.extractRegistrableDomainFromHost(it) }
-        if (!pageRoot.isNullOrEmpty() && reqRoot == pageRoot) {
-            return false
+        if (!pageRootDomain.isNullOrEmpty()) {
+            val reqRoot = BrowserSecurity.extractRegistrableDomainFromHost(req)
+            if (reqRoot == pageRootDomain) return false
         }
 
-        for (blocked in trackerDomains) {
-            if (blocked.contains('/')) continue
-            if (req == blocked || req.endsWith(".$blocked")) {
-                return true
-            }
+        if (req in trackerHostSet) return true
+        var dotIdx = req.indexOf('.')
+        while (dotIdx > 0 && dotIdx + 1 < req.length) {
+            if (req.substring(dotIdx + 1) in trackerHostSet) return true
+            dotIdx = req.indexOf('.', dotIdx + 1)
         }
         return false
     }

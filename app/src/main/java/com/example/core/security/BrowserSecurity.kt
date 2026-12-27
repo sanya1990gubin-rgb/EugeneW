@@ -168,19 +168,45 @@ object BrowserSecurity {
         return extractRegistrableDomainFromHost(host)
     }
 
+    private fun isIpv4Literal(host: String): Boolean {
+        var dots = 0
+        var digits = 0
+        var num = 0
+        for (i in 0 until host.length) {
+            val ch = host[i]
+            if (ch in '0'..'9') {
+                num = num * 10 + (ch - '0')
+                digits++
+                if (digits > 3 || num > 255) return false
+            } else if (ch == '.') {
+                if (digits == 0) return false
+                dots++
+                if (dots > 3) return false
+                digits = 0
+                num = 0
+            } else {
+                return false
+            }
+        }
+        return dots == 3 && digits > 0
+    }
+
     fun extractRegistrableDomainFromHost(rawHost: String): String {
         val host = normalizeHost(rawHost)?.removePrefix("www.") ?: return ""
-        if (host.startsWith('[') || host.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$"))) {
+        if (host.isEmpty()) return ""
+        if (host[0] == '[' || isIpv4Literal(host)) {
             return host
         }
-        val labels = host.split('.').filter { it.isNotEmpty() }
-        if (labels.size <= 2) return labels.joinToString(".")
-        val lastTwo = "${labels[labels.size - 2]}.${labels.last()}"
-        return if (lastTwo in SECOND_LEVEL_TLDS && labels.size >= 3) {
-            "${labels[labels.size - 3]}.$lastTwo"
-        } else {
-            lastTwo
+        val lastDot = host.lastIndexOf('.')
+        if (lastDot <= 0) return host
+        val prevDot = host.lastIndexOf('.', lastDot - 1)
+        if (prevDot < 0) return host
+        val lastTwo = host.substring(prevDot + 1)
+        if (lastTwo in SECOND_LEVEL_TLDS) {
+            val prevPrevDot = host.lastIndexOf('.', prevDot - 1)
+            return if (prevPrevDot >= 0) host.substring(prevPrevDot + 1) else host
         }
+        return lastTwo
     }
 
     /**

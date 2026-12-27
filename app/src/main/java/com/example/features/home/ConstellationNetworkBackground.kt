@@ -1,5 +1,9 @@
 package com.example.features.home
 
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -7,16 +11,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
@@ -30,7 +33,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
@@ -38,6 +40,9 @@ import kotlin.random.Random
 private const val PHASE_FREE = 0
 private const val PHASE_SINKING = 1
 private const val PHASE_LAUNCHING = 2
+private const val MAX_NODES_CAP = 88
+
+private inline fun fastLen(dx: Float, dy: Float): Float = sqrt(dx * dx + dy * dy)
 
 private class ConstellationNode(
     var x: Float,
@@ -95,19 +100,95 @@ class LogoColliderState(
 }
 
 /**
- * Интерактивный фон главного экрана:
- * - Плотная, спокойная сеть плавающих точек, соединённых тонкими линиями при сближении.
- * - Логотип работает как физическое тело: точки упруго отскакивают от него и отлетают при движении.
- * - Под пальцем возникает мягкое свечение: попадающие в него точки сначала вязко
- *   «угрузают» (плавно тормозя почти до остановки), а затем с сильным ускорением
- *   вылетают наружу со скоростью, соответствующей скорости их входа (разрывая связи).
- * - При отпускании пальца свет мягко схлопывается в новую точку, которая сразу же
- *   начинает летать и соединяться со всеми остальными.
+ * Предвыделенные нативные объекты рисования для нулевых GC-аллокаций на 120 Гц.
+ */
+private class ConstellationDrawCache(
+    val dotArgb: Int,
+    val accentArgb: Int,
+    strokeWidthPx: Float,
+) {
+    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = dotArgb
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        this.strokeWidth = strokeWidthPx
+    }
+    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = dotArgb
+        style = Paint.Style.FILL
+    }
+    val pointerShader = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(
+            (0x42 shl 24) or (dotArgb and 0x00FFFFFF),
+            (0x29 shl 24) or (accentArgb and 0x00FFFFFF),
+            (0x0E shl 24) or (accentArgb and 0x00FFFFFF),
+            accentArgb and 0x00FFFFFF,
+        ),
+        floatArrayOf(0.00f, 0.28f, 0.62f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val collapseShader = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(
+            (0xFF shl 24) or (dotArgb and 0x00FFFFFF),
+            (0x8C shl 24) or (accentArgb and 0x00FFFFFF),
+            accentArgb and 0x00FFFFFF,
+        ),
+        floatArrayOf(0.00f, 0.45f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val nodeGlowShader = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(
+            (0xFF shl 24) or (dotArgb and 0x00FFFFFF),
+            dotArgb and 0x00FFFFFF,
+        ),
+        floatArrayOf(0.00f, 1.00f),
+        Shader.TileMode.CLAMP,
+    )
+    val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    val shaderMatrix = Matrix()
+
+    fun drawRadialGlow(
+        canvas: android.graphics.Canvas,
+        shader: RadialGradient,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        alpha01: Float,
+    ) {
+        val alphaInt = (alpha01 * 255f).toInt().coerceIn(0, 255)
+        if (alphaInt == 0 || radius <= 0.5f) return
+        shaderMatrix.setScale(radius, radius)
+        shaderMatrix.postTranslate(cx, cy)
+        shader.setLocalMatrix(shaderMatrix)
+        glowPaint.shader = shader
+        glowPaint.alpha = alphaInt
+        canvas.drawCircle(cx, cy, radius, glowPaint)
+    }
+}
+
+/**
+ * Интерактивный фон главного экрана (оптимизирован под 120 Гц, 0 аллокаций на кадр):
+ * - Плотная сеть плавающих точек, соединённых тонкими линиями при сближении.
+ * - Логотип работает как физическое тело: точки упруго отскакивают от него.
+ * - Под пальцем возникает мягкое свечение с вязким захватом и ускоренным выбросом.
+ * - Автоматически ставится на паузу при полном перекрытии оверлеями.
  */
 @Composable
 fun ConstellationNetworkBackground(
     modifier: Modifier = Modifier,
     logoCollider: LogoColliderState? = null,
+    isPaused: Boolean = false,
     onLogoImpact: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
@@ -118,6 +199,7 @@ fun ConstellationNetworkBackground(
     val connectDistPx = with(density) { 122.dp.toPx() }
     val glowRadiusPx = with(density) { 96.dp.toPx() }
     val cutRadiusPx = with(density) { 32.dp.toPx() }
+    val cutRadiusSq = cutRadiusPx * cutRadiusPx
     val strokeWidthPx = with(density) { 1.dp.toPx() }
     val minRadiusPx = with(density) { 2.0.dp.toPx() }
     val maxRadiusPx = with(density) { 3.5.dp.toPx() }
@@ -126,15 +208,25 @@ fun ConstellationNetworkBackground(
     val maxScatterSpeedPx = with(density) { 420.dp.toPx() }
     val minLaunchSpeedPx = with(density) { 145.dp.toPx() }
 
-    val nodes = remember { mutableListOf<ConstellationNode>() }
-    val activePointers = remember { mutableMapOf<PointerId, ActiveGlowPointer>() }
-    val collapsingGlows = remember { mutableListOf<CollapsingGlow>() }
-    // Карта временно разорванных пар (ключ (i shl 20) or j -> время окончания разрыва в секундах)
-    val severedPairs = remember { HashMap<Long, Float>() }
-    var baseNodeCap by remember { mutableStateOf(64) }
+    val dotArgb = dotColor.toArgb()
+    val accentArgb = glowAccent.toArgb()
+    val drawCache = remember(dotArgb, accentArgb, strokeWidthPx) {
+        ConstellationDrawCache(dotArgb, accentArgb, strokeWidthPx)
+    }
+
+    val nodes = remember { ArrayList<ConstellationNode>(MAX_NODES_CAP) }
+    val activePointers = remember { HashMap<PointerId, ActiveGlowPointer>(4) }
+    val collapsingGlows = remember { ArrayList<CollapsingGlow>(8) }
+    // Плоский массив временно разорванных пар (без boxing Long и без HashMap-итераторов)
+    val severedUntil = remember { FloatArray(MAX_NODES_CAP * MAX_NODES_CAP) }
+    var baseNodeCap by remember { mutableIntStateOf(64) }
     var fieldSize by remember { mutableStateOf(IntSize.Zero) }
     var frameTick by remember { mutableLongStateOf(0L) }
     val clockState = remember { floatArrayOf(0f) }
+
+    fun clearSevered() {
+        java.util.Arrays.fill(severedUntil, 0f)
+    }
 
     fun spawnRandomNode(
         width: Int,
@@ -156,20 +248,22 @@ fun ConstellationNetworkBackground(
 
     fun seedNodes(width: Int, height: Int) {
         nodes.clear()
-        severedPairs.clear()
+        clearSevered()
         collapsingGlows.clear()
         if (width <= 0 || height <= 0) return
         val areaDp = (width / density.density) * (height / density.density)
-        // Повышенная кучность точек для более живого созвездия
-        val count = (areaDp / 4800f).toInt().coerceIn(48, 76)
-        baseNodeCap = count + 12
+        val count = (areaDp / 5200f).toInt().coerceIn(44, 68)
+        baseNodeCap = (count + 10).coerceAtMost(MAX_NODES_CAP)
         val rng = Random(System.nanoTime())
         val col = logoCollider
+        val colActive = col != null && col.isActive
+        val colCos = if (colActive) cos(-col!!.rotationDeg * (PI.toFloat() / 180f)) else 1f
+        val colSin = if (colActive) sin(-col!!.rotationDeg * (PI.toFloat() / 180f)) else 0f
         repeat(count) {
             var node = spawnRandomNode(width, height, rng)
-            if (col != null && col.isActive) {
+            if (colActive) {
                 var attempts = 0
-                while (attempts < 8 && isInsideLogoCollider(node.x, node.y, node.radius + 10f, col)) {
+                while (attempts < 8 && isInsideLogoCollider(node.x, node.y, node.radius + 10f, col!!, colCos, colSin)) {
                     node = spawnRandomNode(width, height, rng)
                     attempts++
                 }
@@ -178,23 +272,29 @@ fun ConstellationNetworkBackground(
         }
     }
 
-    LaunchedEffect(lifecycleOwner, fieldSize) {
+    LaunchedEffect(lifecycleOwner, fieldSize, isPaused) {
         if (fieldSize.width <= 0 || fieldSize.height <= 0) return@LaunchedEffect
         if (nodes.isEmpty()) {
             seedNodes(fieldSize.width, fieldSize.height)
         }
+        if (isPaused) return@LaunchedEffect
+
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNanos = 0L
             var prevLogoX = logoCollider?.centerX ?: 0f
             var prevLogoY = logoCollider?.centerY ?: 0f
             var lastImpactCallbackSec = -10f
             val rng = Random(System.nanoTime())
+            val connectDistSq = connectDistPx * connectDistPx
+            val glowRadiusSq = glowRadiusPx * glowRadiusPx
+            val invConnectDist = 1f / connectDistPx
+
             while (true) {
                 withFrameNanos { nanos ->
                     val dt = if (lastNanos == 0L) {
                         0.016f
                     } else {
-                        ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                        ((nanos - lastNanos) * 1e-9f).coerceIn(0.001f, 0.05f)
                     }
                     lastNanos = nanos
                     val nowSec = clockState[0] + dt
@@ -204,52 +304,51 @@ fun ConstellationNetworkBackground(
                     val h = fieldSize.height.toFloat()
                     val pad = 18f
 
-                    // Вычисляем плавную скорость логотипа для передачи импульса при ударе
                     val col = logoCollider
-                    if (col != null && col.isActive) {
-                        val instVx = (col.centerX - prevLogoX) / dt
+                    val colActive = col != null && col.isActive
+                    var colCos = 1f
+                    var colSin = 0f
+                    if (colActive) {
+                        val instVx = (col!!.centerX - prevLogoX) / dt
                         val instVy = (col.centerY - prevLogoY) / dt
                         col.vx = col.vx * 0.55f + instVx.coerceIn(-1200f, 1200f) * 0.45f
                         col.vy = col.vy * 0.55f + instVy.coerceIn(-1200f, 1200f) * 0.45f
                         prevLogoX = col.centerX
                         prevLogoY = col.centerY
+                        val rad = -col.rotationDeg * (PI.toFloat() / 180f)
+                        colCos = cos(rad)
+                        colSin = sin(rad)
                     }
 
-                    if (severedPairs.isNotEmpty()) {
-                        val it = severedPairs.entries.iterator()
-                        while (it.hasNext()) {
-                            if (it.next().value <= nowSec) it.remove()
-                        }
-                    }
+                    val n = nodes.size
+                    val hasPointers = activePointers.isNotEmpty()
 
                     // 1. Обновляем активные свечения под пальцами и разрываем пересечённые связи
-                    if (activePointers.isNotEmpty()) {
+                    if (hasPointers) {
                         for (glow in activePointers.values) {
                             glow.intensity = (glow.intensity + dt * 6.5f).coerceAtMost(1f)
-                            val moveX = glow.x - glow.prevX
-                            val moveY = glow.y - glow.prevY
-                            val instVx = moveX / dt
-                            val instVy = moveY / dt
+                            val instVx = (glow.x - glow.prevX) / dt
+                            val instVy = (glow.y - glow.prevY) / dt
                             glow.smoothedVx = glow.smoothedVx * 0.72f + instVx * 0.28f
                             glow.smoothedVy = glow.smoothedVy * 0.72f + instVy * 0.28f
 
                             val px = glow.x
                             val py = glow.y
 
-                            // Разрыв линий, по которым прошёл палец
-                            val n = nodes.size
                             for (i in 0 until n) {
                                 val a = nodes[i]
+                                val rowOff = i * MAX_NODES_CAP
                                 for (j in i + 1 until n) {
                                     val b = nodes[j]
                                     val abx = b.x - a.x
+                                    if (abx >= connectDistPx || abx <= -connectDistPx) continue
                                     val aby = b.y - a.y
+                                    if (aby >= connectDistPx || aby <= -connectDistPx) continue
                                     val abDistSq = abx * abx + aby * aby
-                                    if (abDistSq > connectDistPx * connectDistPx) continue
+                                    if (abDistSq >= connectDistSq) continue
 
-                                    if (pointToSegmentDistance(px, py, a.x, a.y, b.x, b.y) <= cutRadiusPx) {
-                                        val key = (i.toLong() shl 20) or j.toLong()
-                                        severedPairs[key] = nowSec + 1.45f
+                                    if (pointToSegmentDistanceSq(px, py, a.x, a.y, b.x, b.y, abx, aby, abDistSq) <= cutRadiusSq) {
+                                        severedUntil[rowOff + j] = nowSec + 1.45f
                                     }
                                 }
                             }
@@ -259,38 +358,37 @@ fun ConstellationNetworkBackground(
                         }
                     }
 
-                    // 2. Физика каждой точки:
-                    //    при входе в свет -> вязко «угрузает» (тормозит почти до нуля),
-                    //    затем -> плавно, но сильно ускоряется наружу со скоростью входа!
+                    // 2. Физика каждой точки
                     val sinkDuration = 0.24f
                     val launchDuration = 0.34f
-                    for (i in 0 until nodes.size) {
+                    for (i in 0 until n) {
                         val node = nodes[i]
                         if (node.glowCooldown > 0f) {
-                            node.glowCooldown = (node.glowCooldown - dt).coerceAtLeast(0f)
+                            val nextCd = node.glowCooldown - dt
+                            node.glowCooldown = if (nextCd > 0f) nextCd else 0f
                         }
 
                         var nearestGlow: ActiveGlowPointer? = null
-                        var nearestDist = Float.MAX_VALUE
-                        if (activePointers.isNotEmpty()) {
+                        var nearestDistSq = Float.MAX_VALUE
+                        if (hasPointers) {
                             for (glow in activePointers.values) {
-                                val d = hypot(node.x - glow.x, node.y - glow.y)
-                                if (d < nearestDist) {
-                                    nearestDist = d
+                                val gx = node.x - glow.x
+                                val gy = node.y - glow.y
+                                val dSq = gx * gx + gy * gy
+                                if (dSq < nearestDistSq) {
+                                    nearestDistSq = dSq
                                     nearestGlow = glow
                                 }
                             }
                         }
 
-                        val insideGlow = nearestGlow != null && nearestDist < glowRadiusPx
+                        val insideGlow = nearestGlow != null && nearestDistSq < glowRadiusSq
 
                         when (node.glowPhase) {
                             PHASE_FREE -> {
                                 if (insideGlow && node.glowCooldown <= 0f && nearestGlow != null) {
-                                    val curSpeed = hypot(node.vx, node.vy)
-                                    val fingerSpeed = hypot(nearestGlow.smoothedVx, nearestGlow.smoothedVy)
-                                    // Запоминаем скорость, с которой точка «влетела» в свет
-                                    // (учитывая и собственную скорость точки, и наезд пальцем на неё)
+                                    val curSpeed = fastLen(node.vx, node.vy)
+                                    val fingerSpeed = fastLen(nearestGlow.smoothedVx, nearestGlow.smoothedVy)
                                     node.entrySpeed = maxOf(
                                         curSpeed,
                                         fingerSpeed * 0.52f,
@@ -299,10 +397,11 @@ fun ConstellationNetworkBackground(
 
                                     val dx = node.x - nearestGlow.x
                                     val dy = node.y - nearestGlow.y
-                                    val len = hypot(dx, dy)
+                                    val len = sqrt(nearestDistSq)
                                     if (len > 0.001f) {
-                                        node.launchDirX = dx / len
-                                        node.launchDirY = dy / len
+                                        val inv = 1f / len
+                                        node.launchDirX = dx * inv
+                                        node.launchDirY = dy * inv
                                     } else {
                                         val ang = rng.nextFloat() * (2f * PI.toFloat())
                                         node.launchDirX = cos(ang)
@@ -315,31 +414,26 @@ fun ConstellationNetworkBackground(
 
                             PHASE_SINKING -> {
                                 node.glowTimer += dt
-                                // Вязкое торможение — точка будто угрузает в мягкий свет
                                 val damping = (1f - 10.5f * dt).coerceAtLeast(0.55f)
                                 node.vx *= damping
                                 node.vy *= damping
 
                                 if (nearestGlow != null) {
-                                    val dx = nearestGlow.x - node.x
-                                    val dy = nearestGlow.y - node.y
-                                    val dist = hypot(dx, dy).coerceAtLeast(1f)
-                                    // Лёгкое мягкое притяжение к центру света во время угрузания
-                                    if (dist > glowRadiusPx * 0.14f) {
-                                        val pull = 120f * dt
-                                        node.vx += (dx / dist) * pull
-                                        node.vy += (dy / dist) * pull
-                                    }
-                                    // Обновляем вектор вылета строго наружу от актуального положения пальца
                                     val outX = node.x - nearestGlow.x
                                     val outY = node.y - nearestGlow.y
-                                    val outLen = hypot(outX, outY)
-                                    if (outLen > 0.001f) {
-                                        node.launchDirX = outX / outLen
-                                        node.launchDirY = outY / outLen
+                                    val dist = sqrt(nearestDistSq).coerceAtLeast(1f)
+                                    val inv = 1f / dist
+                                    if (dist > glowRadiusPx * 0.14f) {
+                                        val pull = 120f * dt
+                                        node.vx -= outX * inv * pull
+                                        node.vy -= outY * inv * pull
                                     }
-                                    // Если палец ушёл раньше времени — всё равно запускаем наружу
-                                    if (nearestDist > glowRadiusPx * 1.18f || node.glowTimer >= sinkDuration) {
+                                    if (dist > 0.001f) {
+                                        node.launchDirX = outX * inv
+                                        node.launchDirY = outY * inv
+                                    }
+                                    val exitThresh = glowRadiusPx * 1.18f
+                                    if (nearestDistSq > exitThresh * exitThresh || node.glowTimer >= sinkDuration) {
                                         node.glowPhase = PHASE_LAUNCHING
                                         node.glowTimer = 0f
                                     }
@@ -353,23 +447,24 @@ fun ConstellationNetworkBackground(
                             PHASE_LAUNCHING -> {
                                 node.glowTimer += dt
                                 val p = (node.glowTimer / launchDuration).coerceIn(0f, 1f)
-                                // Плавная, но мощная кривая разгона (ease-in -> уверенный выброс)
                                 val accelCurve = p * p * (3f - 2f * p)
                                 val targetLaunchSpeed = (node.entrySpeed * 1.38f)
                                     .coerceIn(minLaunchSpeedPx, maxScatterSpeedPx)
                                 val desiredSpeed = targetLaunchSpeed * (0.20f + 0.92f * accelCurve)
 
-                                // Если палец рядом, слегка корректируем направление строго от него
-                                if (nearestGlow != null && nearestDist < glowRadiusPx * 1.25f) {
+                                val steerThresh = glowRadiusPx * 1.25f
+                                if (nearestGlow != null && nearestDistSq < steerThresh * steerThresh) {
                                     val ox = node.x - nearestGlow.x
                                     val oy = node.y - nearestGlow.y
-                                    val olen = hypot(ox, oy)
+                                    val olen = sqrt(nearestDistSq)
                                     if (olen > 0.001f) {
-                                        node.launchDirX = node.launchDirX * 0.72f + (ox / olen) * 0.28f
-                                        node.launchDirY = node.launchDirY * 0.72f + (oy / olen) * 0.28f
-                                        val nl = hypot(node.launchDirX, node.launchDirY).coerceAtLeast(1f)
-                                        node.launchDirX /= nl
-                                        node.launchDirY /= nl
+                                        val invO = 1f / olen
+                                        node.launchDirX = node.launchDirX * 0.72f + (ox * invO) * 0.28f
+                                        node.launchDirY = node.launchDirY * 0.72f + (oy * invO) * 0.28f
+                                        val nl = fastLen(node.launchDirX, node.launchDirY).coerceAtLeast(1f)
+                                        val invN = 1f / nl
+                                        node.launchDirX *= invN
+                                        node.launchDirY *= invN
                                     }
                                 }
 
@@ -380,16 +475,18 @@ fun ConstellationNetworkBackground(
                                 node.vy += (tvy - node.vy) * blend
                                 node.energy = 1f
 
-                                // Разрываем связи у вылетающей точки
-                                val myIdx = i
-                                for (j in 0 until nodes.size) {
-                                    if (j == myIdx) continue
-                                    val a = minOf(myIdx, j)
-                                    val b = maxOf(myIdx, j)
-                                    val dx = nodes[j].x - node.x
-                                    val dy = nodes[j].y - node.y
-                                    if (dx * dx + dy * dy < connectDistPx * connectDistPx) {
-                                        severedPairs[(a.toLong() shl 20) or b.toLong()] = nowSec + 0.9f
+                                // Разрываем связи у вылетающей точки без boxing
+                                for (j in 0 until n) {
+                                    if (j == i) continue
+                                    val other = nodes[j]
+                                    val dx = other.x - node.x
+                                    if (dx >= connectDistPx || dx <= -connectDistPx) continue
+                                    val dy = other.y - node.y
+                                    if (dy >= connectDistPx || dy <= -connectDistPx) continue
+                                    if (dx * dx + dy * dy < connectDistSq) {
+                                        val a = if (i < j) i else j
+                                        val b = if (i < j) j else i
+                                        severedUntil[a * MAX_NODES_CAP + b] = nowSec + 0.9f
                                     }
                                 }
 
@@ -400,15 +497,15 @@ fun ConstellationNetworkBackground(
                             }
                         }
 
-                        // Смещение и мягкий отскок от границ экрана
                         node.x += node.vx * dt
                         node.y += node.vy * dt
 
-                        // Физическое столкновение с логотипом (ориентированный скруглённый прямоугольник)
-                        if (col != null && col.isActive) {
+                        if (colActive) {
                             val hit = resolveLogoCollision(
                                 node = node,
-                                col = col,
+                                col = col!!,
+                                colCos = colCos,
+                                colSin = colSin,
                                 maxSpeed = maxScatterSpeedPx,
                             )
                             if (hit && onLogoImpact != null && nowSec - lastImpactCallbackSec > 0.14f) {
@@ -436,76 +533,79 @@ fun ConstellationNetworkBackground(
                             node.launchDirY = -abs(node.launchDirY)
                         }
 
-                        // В свободном полёте постепенно возвращаем скорость к спокойной
                         if (node.glowPhase == PHASE_FREE) {
-                            val speed = hypot(node.vx, node.vy)
-                            if (speed > node.baseSpeed) {
+                            val speedSq = node.vx * node.vx + node.vy * node.vy
+                            val baseSq = node.baseSpeed * node.baseSpeed
+                            if (speedSq > baseSq) {
+                                val speed = sqrt(speedSq)
                                 val blend = (1f - 1.55f * dt).coerceAtLeast(0.86f)
                                 val target = node.baseSpeed + (speed - node.baseSpeed) * blend
                                 val scale = target / speed
                                 node.vx *= scale
                                 node.vy *= scale
-                            } else if (speed < node.baseSpeed * 0.72f && speed > 0.01f) {
+                            } else if (speedSq < baseSq * 0.5184f && speedSq > 0.0001f) {
+                                val speed = sqrt(speedSq)
                                 val scale = (speed + (node.baseSpeed - speed) * 0.045f) / speed
                                 node.vx *= scale
                                 node.vy *= scale
                             }
                             if (node.energy > 0f) {
-                                node.energy = (node.energy - dt * 1.25f).coerceAtLeast(0f)
+                                val nextE = node.energy - dt * 1.25f
+                                node.energy = if (nextE > 0f) nextE else 0f
                             }
                         }
                     }
 
-                    // 3. Обновляем гаснущие свечения после отпускания:
-                    //    они плавно сжимаются в точку и превращаются в полноценный летающий узел
-                    if (collapsingGlows.isNotEmpty()) {
-                        val it = collapsingGlows.iterator()
-                        while (it.hasNext()) {
-                            val cg = it.next()
-                            cg.progress += dt / 0.58f
-                            // Лёгкая инерция при сжатии
-                            val inertia = (1f - cg.progress).coerceIn(0f, 1f)
-                            cg.x += cg.releaseVx * dt * 0.22f * inertia
-                            cg.y += cg.releaseVy * dt * 0.22f * inertia
+                    // 3. Гаснущие свечения после отпускания (без итераторов)
+                    var ci = collapsingGlows.size - 1
+                    while (ci >= 0) {
+                        val cg = collapsingGlows[ci]
+                        cg.progress += dt / 0.58f
+                        val inertia = (1f - cg.progress).coerceIn(0f, 1f)
+                        cg.x += cg.releaseVx * dt * 0.22f * inertia
+                        cg.y += cg.releaseVy * dt * 0.22f * inertia
 
-                            if (cg.progress >= 1f) {
-                                it.remove()
-                                val releaseSpeed = hypot(cg.releaseVx, cg.releaseVy)
-                                val speed = if (releaseSpeed > minBaseSpeedPx * 0.6f) {
-                                    releaseSpeed.coerceIn(minBaseSpeedPx, maxBaseSpeedPx * 1.6f)
-                                } else {
-                                    minBaseSpeedPx + rng.nextFloat() * (maxBaseSpeedPx - minBaseSpeedPx)
-                                }
-                                val dirX: Float
-                                val dirY: Float
-                                if (releaseSpeed > 6f) {
-                                    dirX = cg.releaseVx / releaseSpeed
-                                    dirY = cg.releaseVy / releaseSpeed
-                                } else {
-                                    val ang = rng.nextFloat() * (2f * PI.toFloat())
-                                    dirX = cos(ang)
-                                    dirY = sin(ang)
-                                }
-                                val newNode = ConstellationNode(
-                                    x = cg.x.coerceIn(0f, w),
-                                    y = cg.y.coerceIn(0f, h),
-                                    vx = dirX * speed,
-                                    vy = dirY * speed,
-                                    baseSpeed = minBaseSpeedPx + rng.nextFloat() * (maxBaseSpeedPx - minBaseSpeedPx),
-                                    radius = cg.targetRadius,
-                                    baseAlpha = cg.baseAlpha,
-                                    energy = 0.85f,
-                                    glowCooldown = 0.4f,
-                                )
-                                nodes.add(newNode)
-                                // Ограничиваем общее число узлов, чтобы не перегружать кадр при сотнях тапов
-                                if (nodes.size > baseNodeCap) {
-                                    nodes.removeAt(0)
-                                }
+                        if (cg.progress >= 1f) {
+                            collapsingGlows.removeAt(ci)
+                            val releaseSpeed = fastLen(cg.releaseVx, cg.releaseVy)
+                            val speed = if (releaseSpeed > minBaseSpeedPx * 0.6f) {
+                                releaseSpeed.coerceIn(minBaseSpeedPx, maxBaseSpeedPx * 1.6f)
+                            } else {
+                                minBaseSpeedPx + rng.nextFloat() * (maxBaseSpeedPx - minBaseSpeedPx)
+                            }
+                            val dirX: Float
+                            val dirY: Float
+                            if (releaseSpeed > 6f) {
+                                val inv = 1f / releaseSpeed
+                                dirX = cg.releaseVx * inv
+                                dirY = cg.releaseVy * inv
+                            } else {
+                                val ang = rng.nextFloat() * (2f * PI.toFloat())
+                                dirX = cos(ang)
+                                dirY = sin(ang)
+                            }
+                            val newNode = ConstellationNode(
+                                x = cg.x.coerceIn(0f, w),
+                                y = cg.y.coerceIn(0f, h),
+                                vx = dirX * speed,
+                                vy = dirY * speed,
+                                baseSpeed = minBaseSpeedPx + rng.nextFloat() * (maxBaseSpeedPx - minBaseSpeedPx),
+                                radius = cg.targetRadius,
+                                baseAlpha = cg.baseAlpha,
+                                energy = 0.85f,
+                                glowCooldown = 0.4f,
+                            )
+                            nodes.add(newNode)
+                            if (nodes.size > baseNodeCap) {
+                                nodes.removeAt(0)
                             }
                         }
+                        ci--
                     }
 
+                    // Сохраняем invConnectDist от unused warning при будущих оптимизациях
+                    @Suppress("UNUSED_EXPRESSION")
+                    invConnectDist
                     frameTick = nanos
                 }
             }
@@ -521,14 +621,15 @@ fun ConstellationNetworkBackground(
                     seedNodes(size.width, size.height)
                 }
             }
-            // Initial-проход без consume(): логотип и кнопки сохраняют 100% отклика,
-            // а мягкое свечение мгновенно появляется под пальцем.
-            .pointerInput(Unit) {
+            .pointerInput(isPaused) {
+                if (isPaused) return@pointerInput
                 val rng = Random(System.nanoTime())
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        for (change in event.changes) {
+                        val changes = event.changes
+                        for (k in 0 until changes.size) {
+                            val change = changes[k]
                             if (change.pressed) {
                                 val existing = activePointers[change.id]
                                 if (existing == null) {
@@ -546,7 +647,6 @@ fun ConstellationNetworkBackground(
                             } else {
                                 val removed = activePointers.remove(change.id)
                                 if (removed != null) {
-                                    // При отпускании свет мягко сжимается в новую летающую точку
                                     collapsingGlows.add(
                                         CollapsingGlow(
                                             x = removed.x,
@@ -568,132 +668,103 @@ fun ConstellationNetworkBackground(
             @Suppress("UNUSED_EXPRESSION")
             frameTick
 
+            val canvas = drawContext.canvas.nativeCanvas
             val nowSec = clockState[0]
             val maxDistSq = connectDistPx * connectDistPx
+            val invConnectDist = 1f / connectDistPx
             val n = nodes.size
+            val linePaint = drawCache.linePaint
+            val dotPaint = drawCache.dotPaint
 
-            // Тонкие линии между близкими точками
+            // 1. Тонкие линии между близкими точками (0 аллокаций Offset/Brush!)
             for (i in 0 until n) {
                 val a = nodes[i]
+                val ax = a.x
+                val ay = a.y
+                val rowOff = i * MAX_NODES_CAP
                 for (j in i + 1 until n) {
                     val b = nodes[j]
-                    val dx = b.x - a.x
-                    val dy = b.y - a.y
+                    val dx = b.x - ax
+                    if (dx >= connectDistPx || dx <= -connectDistPx) continue
+                    val dy = b.y - ay
+                    if (dy >= connectDistPx || dy <= -connectDistPx) continue
                     val distSq = dx * dx + dy * dy
                     if (distSq >= maxDistSq) continue
+                    if (severedUntil[rowOff + j] > nowSec) continue
 
-                    val key = (i.toLong() shl 20) or j.toLong()
-                    val severedUntil = severedPairs[key]
-                    if (severedUntil != null && severedUntil > nowSec) continue
-
-                    val dist = sqrt(distSq)
-                    val closeness = 1f - dist / connectDistPx
-                    val lineAlpha = (closeness * closeness * 0.34f).coerceIn(0f, 0.36f)
+                    val closeness = 1f - sqrt(distSq) * invConnectDist
+                    val lineAlpha = closeness * closeness * 0.34f
                     if (lineAlpha < 0.015f) continue
 
-                    drawLine(
-                        color = dotColor.copy(alpha = lineAlpha),
-                        start = Offset(a.x, a.y),
-                        end = Offset(b.x, b.y),
-                        strokeWidth = strokeWidthPx * (0.7f + 0.45f * closeness),
-                        cap = StrokeCap.Round,
-                    )
+                    val alphaInt = ((if (lineAlpha > 0.36f) 0.36f else lineAlpha) * 255f).toInt()
+                    linePaint.alpha = alphaInt
+                    linePaint.strokeWidth = strokeWidthPx * (0.7f + 0.45f * closeness)
+                    canvas.drawLine(ax, ay, b.x, b.y, linePaint)
                 }
             }
 
-            // Мягкое свечение под удерживаемыми пальцами
-            for (glow in activePointers.values) {
-                val center = Offset(glow.x, glow.y)
-                val r = glowRadiusPx * (0.78f + 0.22f * glow.intensity)
-                val a = glow.intensity
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.00f to dotColor.copy(alpha = 0.26f * a),
-                        0.28f to glowAccent.copy(alpha = 0.16f * a),
-                        0.62f to glowAccent.copy(alpha = 0.055f * a),
-                        1.00f to Color.Transparent,
-                        center = center,
-                        radius = r,
-                    ),
-                    radius = r,
-                    center = center,
-                )
+            // 2. Мягкое свечение под удерживаемыми пальцами (переиспользуемый RadialGradient + Matrix)
+            if (activePointers.isNotEmpty()) {
+                for (glow in activePointers.values) {
+                    val r = glowRadiusPx * (0.78f + 0.22f * glow.intensity)
+                    drawCache.drawRadialGlow(canvas, drawCache.pointerShader, glow.x, glow.y, r, glow.intensity)
+                }
             }
 
-            // Гаснущие свечения, которые плавно сжимаются в новые точки
-            for (cg in collapsingGlows) {
+            // 3. Гаснущие свечения, сжимающиеся в точки
+            for (k in 0 until collapsingGlows.size) {
+                val cg = collapsingGlows[k]
                 val t = cg.progress.coerceIn(0f, 1f)
-                val ease = 1f - (1f - t) * (1f - t) * (1f - t)
-                val center = Offset(cg.x, cg.y)
+                val invT = 1f - t
+                val ease = 1f - invT * invT * invT
                 val haloRadius = (glowRadiusPx * (1f - ease) + cg.targetRadius * 1.4f).coerceAtLeast(cg.targetRadius)
                 val haloAlpha = (1f - ease) * 0.24f
                 if (haloAlpha > 0.01f) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.00f to dotColor.copy(alpha = haloAlpha),
-                            0.45f to glowAccent.copy(alpha = haloAlpha * 0.55f),
-                            1.00f to Color.Transparent,
-                            center = center,
-                            radius = haloRadius,
-                        ),
-                        radius = haloRadius,
-                        center = center,
-                    )
+                    drawCache.drawRadialGlow(canvas, drawCache.collapseShader, cg.x, cg.y, haloRadius, haloAlpha)
                 }
-                // Проявляющееся ядро — будущая летающая точка
                 val coreRadius = cg.targetRadius * (1.85f - 0.85f * ease)
                 val coreAlpha = (0.35f + (cg.baseAlpha + 0.25f - 0.35f) * ease).coerceIn(0f, 0.92f)
-                drawCircle(
-                    color = dotColor.copy(alpha = coreAlpha),
-                    radius = coreRadius,
-                    center = center,
-                )
+                dotPaint.alpha = (coreAlpha * 255f).toInt()
+                canvas.drawCircle(cg.x, cg.y, coreRadius, dotPaint)
             }
 
-            // Сами летающие точки
+            // 4. Сами летающие точки
             for (i in 0 until n) {
                 val node = nodes[i]
-                val alpha = (node.baseAlpha + node.energy * 0.36f).coerceIn(0f, 0.95f)
-                val r = node.radius * (1f + node.energy * 0.42f)
-                if (node.energy > 0.12f) {
-                    val softR = r * (2.2f + node.energy * 0.8f)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.00f to dotColor.copy(alpha = 0.20f * node.energy),
-                            1.00f to Color.Transparent,
-                            center = Offset(node.x, node.y),
-                            radius = softR,
-                        ),
-                        radius = softR,
-                        center = Offset(node.x, node.y),
-                    )
+                val energy = node.energy
+                val alpha = (node.baseAlpha + energy * 0.36f).coerceIn(0f, 0.95f)
+                val r = node.radius * (1f + energy * 0.42f)
+                if (energy > 0.12f) {
+                    val softR = r * (2.2f + energy * 0.8f)
+                    drawCache.drawRadialGlow(canvas, drawCache.nodeGlowShader, node.x, node.y, softR, 0.20f * energy)
                 }
-                drawCircle(
-                    color = dotColor.copy(alpha = alpha),
-                    radius = r,
-                    center = Offset(node.x, node.y),
-                )
+                dotPaint.alpha = (alpha * 255f).toInt()
+                canvas.drawCircle(node.x, node.y, r, dotPaint)
             }
         }
     }
 }
 
-private fun pointToSegmentDistance(
+private fun pointToSegmentDistanceSq(
     px: Float,
     py: Float,
     ax: Float,
     ay: Float,
     bx: Float,
     by: Float,
+    abx: Float,
+    aby: Float,
+    lenSq: Float,
 ): Float {
-    val abx = bx - ax
-    val aby = by - ay
-    val lenSq = abx * abx + aby * aby
-    if (lenSq < 0.0001f) return hypot(px - ax, py - ay)
+    if (lenSq < 0.0001f) {
+        val dx = px - ax
+        val dy = py - ay
+        return dx * dx + dy * dy
+    }
     val t = (((px - ax) * abx + (py - ay) * aby) / lenSq).coerceIn(0f, 1f)
-    val projX = ax + t * abx
-    val projY = ay + t * aby
-    return hypot(px - projX, py - projY)
+    val dx = px - (ax + t * abx)
+    val dy = py - (ay + t * aby)
+    return dx * dx + dy * dy
 }
 
 private fun isInsideLogoCollider(
@@ -701,12 +772,11 @@ private fun isInsideLogoCollider(
     py: Float,
     margin: Float,
     col: LogoColliderState,
+    c: Float,
+    s: Float,
 ): Boolean {
     val dx = px - col.centerX
     val dy = py - col.centerY
-    val rad = -col.rotationDeg * (PI.toFloat() / 180f)
-    val c = cos(rad)
-    val s = sin(rad)
     val lx = dx * c - dy * s
     val ly = dx * s + dy * c
     val cornerR = (minOf(col.halfWidth, col.halfHeight) * 0.58f).coerceAtLeast(1f)
@@ -714,26 +784,23 @@ private fun isInsideLogoCollider(
     val innerH = (col.halfHeight - cornerR).coerceAtLeast(0f)
     val qx = abs(lx) - innerW
     val qy = abs(ly) - innerH
-    val outX = maxOf(qx, 0f)
-    val outY = maxOf(qy, 0f)
-    val sdf = hypot(outX, outY) + minOf(maxOf(qx, qy), 0f) - cornerR
+    val outX = if (qx > 0f) qx else 0f
+    val outY = if (qy > 0f) qy else 0f
+    val sdf = fastLen(outX, outY) + minOf(maxOf(qx, qy), 0f) - cornerR
     return sdf < margin
 }
 
 private fun resolveLogoCollision(
     node: ConstellationNode,
     col: LogoColliderState,
+    colCos: Float,
+    colSin: Float,
     maxSpeed: Float,
 ): Boolean {
-    val rad = -col.rotationDeg * (PI.toFloat() / 180f)
-    val c = cos(rad)
-    val s = sin(rad)
-
     val relX = node.x - col.centerX
     val relY = node.y - col.centerY
-    // Переводим точку в локальную систему координат повёрнутого логотипа
-    val lx = relX * c - relY * s
-    val ly = relX * s + relY * c
+    val lx = relX * colCos - relY * colSin
+    val ly = relX * colSin + relY * colCos
 
     val cornerR = (minOf(col.halfWidth, col.halfHeight) * 0.58f).coerceAtLeast(1f)
     val innerW = (col.halfWidth - cornerR).coerceAtLeast(0f)
@@ -743,21 +810,21 @@ private fun resolveLogoCollision(
     val clampedY = ly.coerceIn(-innerH, innerH)
     val dx = lx - clampedX
     val dy = ly - clampedY
-    val dist = hypot(dx, dy)
     val hitRadius = cornerR + node.radius
+    val distSq = dx * dx + dy * dy
 
-    if (dist >= hitRadius) return false
+    if (distSq >= hitRadius * hitRadius) return false
 
-    // Находим точную нормаль выхода в локальном пространстве
+    val dist = sqrt(distSq)
     val localNx: Float
     val localNy: Float
     val penetration: Float
     if (dist > 0.001f) {
-        localNx = dx / dist
-        localNy = dy / dist
+        val inv = 1f / dist
+        localNx = dx * inv
+        localNy = dy * inv
         penetration = hitRadius - dist
     } else {
-        // Если точка оказалась глубоко внутри (быстрый драг логотипа) — выталкиваем к ближайшему краю
         val distToEdgeX = col.halfWidth - abs(lx)
         val distToEdgeY = col.halfHeight - abs(ly)
         if (distToEdgeX < distToEdgeY) {
@@ -771,15 +838,12 @@ private fun resolveLogoCollision(
         }
     }
 
-    // Поворачиваем нормаль обратно в мировые координаты экрана
-    val nx = localNx * c + localNy * s
-    val ny = -localNx * s + localNy * c
+    val nx = localNx * colCos + localNy * colSin
+    val ny = -localNx * colSin + localNy * colCos
 
-    // Выталкиваем точку наружу за границу логотипа
     node.x += nx * (penetration + 0.8f)
     node.y += ny * (penetration + 0.8f)
 
-    // Отражение скорости относительно движущегося логотипа + передача импульса
     val rvx = node.vx - col.vx
     val rvy = node.vy - col.vy
     val vAlongNormal = rvx * nx + rvy * ny
@@ -787,11 +851,8 @@ private fun resolveLogoCollision(
     if (vAlongNormal < 0f) {
         val restitution = 0.86f
         val j = -(1f + restitution) * vAlongNormal
-        node.vx += nx * j
-        node.vy += ny * j
-        // Лёгкий сдвиг вдоль движения логотипа
-        node.vx += col.vx * 0.14f
-        node.vy += col.vy * 0.14f
+        node.vx += nx * j + col.vx * 0.14f
+        node.vy += ny * j + col.vy * 0.14f
 
         val impactStrength = abs(vAlongNormal)
         if (impactStrength > 65f) {
@@ -801,20 +862,18 @@ private fun resolveLogoCollision(
             node.energy = maxOf(node.energy, 0.35f)
         }
     } else {
-        // Если логотип просто "подтолкнул" точку
         node.vx += nx * 18f + col.vx * 0.25f
         node.vy += ny * 18f + col.vy * 0.25f
     }
 
-    // Обновляем направление вылета, если точка отлетела от света прямо в логотип
-    val speed = hypot(node.vx, node.vy)
-    if (speed > maxSpeed) {
-        val k = maxSpeed / speed
+    val speedSq = node.vx * node.vx + node.vy * node.vy
+    if (speedSq > maxSpeed * maxSpeed) {
+        val k = maxSpeed / sqrt(speedSq)
         node.vx *= k
         node.vy *= k
     }
-    if (node.glowPhase == PHASE_LAUNCHING && speed > 0.01f) {
-        val inv = 1f / speed
+    if (node.glowPhase == PHASE_LAUNCHING && speedSq > 0.0001f) {
+        val inv = 1f / sqrt(speedSq)
         node.launchDirX = node.vx * inv
         node.launchDirY = node.vy * inv
     }

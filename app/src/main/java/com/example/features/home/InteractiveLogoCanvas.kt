@@ -62,8 +62,10 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.blur.NaturalBlurDefaults
 import com.example.core.motion.EwMotion
-import com.example.core.sensors.rememberDeviceTiltState
+import com.example.core.sensors.rememberDeviceTiltHolder
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.sin
 
 /**
  * Первый экран запуска EugeneW brauzer:
@@ -76,13 +78,14 @@ fun InteractiveLogoCanvas(
     showBackgroundDots: Boolean = true,
     animationsEnabled: Boolean = true,
     gyroPerspectiveEnabled: Boolean = true,
+    isBackgroundPaused: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val isDark = NaturalBlurDefaults.isSurfaceDark()
-    val tiltState = rememberDeviceTiltState(enabled = gyroPerspectiveEnabled && animationsEnabled)
+    val tiltState = rememberDeviceTiltHolder(enabled = gyroPerspectiveEnabled && animationsEnabled && !isBackgroundPaused)
 
     val entranceProgress = remember { Animatable(if (animationsEnabled) 0f else 1f) }
     val squashX = remember { Animatable(1f) }
@@ -232,9 +235,10 @@ fun InteractiveLogoCanvas(
         contentAlignment = Alignment.Center,
     ) {
         if (showBackgroundDots && animationsEnabled) {
-            val gyroBgMaxPx = with(density) { 10.dp.toPx() }
+            val gyroBgMaxPx = with(density) { 14.dp.toPx() }
             ConstellationNetworkBackground(
                 logoCollider = logoCollider,
+                isPaused = isBackgroundPaused,
                 onLogoImpact = {
                     if (animationsEnabled && !isDragging && !squashX.isRunning) {
                         scope.launch {
@@ -253,12 +257,13 @@ fun InteractiveLogoCanvas(
                     .fillMaxSize()
                     .graphicsLayer {
                         if (gyroPerspectiveEnabled) {
-                            val gx = (tiltState.rollDeg / 36f).coerceIn(-1f, 1f)
-                            val gy = (-tiltState.pitchDeg / 36f).coerceIn(-1f, 1f)
+                            val degToRad = (PI / 180.0).toFloat()
+                            val gx = sin(tiltState.rollDeg * degToRad)
+                            val gy = sin(tiltState.pitchDeg * degToRad)
                             translationX = gx * gyroBgMaxPx
                             translationY = gy * gyroBgMaxPx
-                            scaleX = 1.05f
-                            scaleY = 1.05f
+                            scaleX = 1.06f
+                            scaleY = 1.06f
                         }
                     },
             )
@@ -457,25 +462,29 @@ fun InteractiveLogoCanvas(
                             val entranceScale = if (animationsEnabled) 0.88f + 0.12f * entranceProgress.value else 1f
                             val effScaleX = entranceScale * (if (animationsEnabled) dragScale * squashX.value else 1f)
                             val effScaleY = entranceScale * (if (animationsEnabled) dragScale * squashY.value else 1f)
-                            val gyroTwist = if (animationsEnabled && gyroPerspectiveEnabled) -tiltState.twistDeg * 0.28f else 0f
+                            val degToRad = (PI / 180.0).toFloat()
+                            // Пропорциональная 1:1 компенсация всех 3 осей:
+                            // при повороте телефона вправо от пользователя логотип поворачивается обратно влево,
+                            // вверх — вниз, при крене экрана влево (CCW) — поворачивается вправо (CW), всегда смотря на человека.
+                            val gyroTwist = if (animationsEnabled && gyroPerspectiveEnabled) tiltState.twistDeg else 0f
                             val effRot = (if (animationsEnabled) animatedTilt + spinAngle.value else 0f) + gyroTwist
 
-                            // Точная 3D-перспектива по гироскопу (работает вертикально и под любыми углами)
-                            val gyroShiftMaxPx = with(density) { 12.dp.toPx() }
+                            // Параллакс глубины: логотип парит перед плоскостью экрана (сдвиг противоположен фону)
+                            val gyroShiftMaxPx = with(density) { 16.dp.toPx() }
                             val gyroXShift = if (animationsEnabled && gyroPerspectiveEnabled) {
-                                -(tiltState.rollDeg / 36f).coerceIn(-1f, 1f) * gyroShiftMaxPx
+                                -sin(tiltState.rollDeg * degToRad) * gyroShiftMaxPx
                             } else {
                                 0f
                             }
                             val gyroYShift = if (animationsEnabled && gyroPerspectiveEnabled) {
-                                (tiltState.pitchDeg / 36f).coerceIn(-1f, 1f) * gyroShiftMaxPx
+                                -sin(tiltState.pitchDeg * degToRad) * gyroShiftMaxPx
                             } else {
                                 0f
                             }
-                            val rotY = if (animationsEnabled && gyroPerspectiveEnabled) -tiltState.rollDeg * 0.92f else 0f
-                            val rotX = if (animationsEnabled && gyroPerspectiveEnabled) tiltState.pitchDeg * 0.92f else 0f
+                            val rotY = if (animationsEnabled && gyroPerspectiveEnabled) -tiltState.rollDeg else 0f
+                            val rotX = if (animationsEnabled && gyroPerspectiveEnabled) tiltState.pitchDeg else 0f
 
-                            cameraDistance = 12f * density.density
+                            cameraDistance = 14f * density.density
                             rotationX = rotX
                             rotationY = rotY
                             translationX = currentX + gyroXShift
@@ -504,17 +513,21 @@ fun InteractiveLogoCanvas(
                     alpha = wordmarkAlpha * (if (animationsEnabled) entranceProgress.value else 1f),
                 ),
                 modifier = Modifier.graphicsLayer {
-                    val wordParallaxMaxPx = with(density) { 4.dp.toPx() }
+                    val degToRad = (PI / 180.0).toFloat()
+                    val wordParallaxMaxPx = with(density) { 6.dp.toPx() }
                     val wordParallaxX = if (animationsEnabled && gyroPerspectiveEnabled) {
-                        -(tiltState.rollDeg / 36f).coerceIn(-1f, 1f) * wordParallaxMaxPx
+                        -sin(tiltState.rollDeg * degToRad) * wordParallaxMaxPx
                     } else {
                         0f
                     }
                     val wordParallaxY = if (animationsEnabled && gyroPerspectiveEnabled) {
-                        (tiltState.pitchDeg / 36f).coerceIn(-1f, 1f) * wordParallaxMaxPx
+                        -sin(tiltState.pitchDeg * degToRad) * wordParallaxMaxPx
                     } else {
                         0f
                     }
+                    cameraDistance = 14f * density.density
+                    rotationX = if (animationsEnabled && gyroPerspectiveEnabled) tiltState.pitchDeg * 0.45f else 0f
+                    rotationY = if (animationsEnabled && gyroPerspectiveEnabled) -tiltState.rollDeg * 0.45f else 0f
                     translationX = wordParallaxX
                     translationY = wordmarkShiftY + wordParallaxY +
                         (if (animationsEnabled) (1f - entranceProgress.value) * 14f else 0f)

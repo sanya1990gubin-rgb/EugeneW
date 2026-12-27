@@ -132,10 +132,28 @@ fun TabsPullMorphOverlay(
     val sheetAlphaMult = (1f - openP * 1.45f).coerceIn(0f, 1f)
     val sheetScaleMult = 1f + openP * 0.06f
 
+    // Когда шторка полностью закрыта, держим только лёгкий трекер координат PullMorphSheet —
+    // не создаём HorizontalPager, snapshotFlow и RenderEffect для обоих скрытых меню вкладок.
+    if (progress <= 0.004f && !isQuickScrubbing) {
+        PullMorphSheet(
+            progress = 0f,
+            originButtonCenterInRoot = tabsButtonCenterInRoot,
+            originIcon = if (isPinnedMode) Icons.Rounded.PushPin else Icons.Rounded.FolderCopy,
+            fallbackStartAlignment = if (isPinnedMode) Alignment.Start else Alignment.End,
+            desiredHeight = 372.dp,
+            testTag = if (isPinnedMode) "pinned_tabs_pull_overlay" else "tabs_pull_overlay",
+            anchorToBottom = isHomeOrigin,
+            modifier = modifier,
+        ) { _, _ -> }
+        return
+    }
+
     val density = LocalDensity.current
     val view = LocalView.current
     val isDark = NaturalBlurDefaults.isSurfaceDark()
     val logoRes = if (isDark) R.drawable.ew_logo_light else R.drawable.ew_logo
+    val sideBlurStep1 = NaturalBlurDefaults.rememberCardBlurEffect(1.8.dp)
+    val sideBlurStep2 = NaturalBlurDefaults.rememberCardBlurEffect(3.4.dp)
     val sideCardBlurEffect = NaturalBlurDefaults.rememberCardBlurEffect(5.5.dp)
     val cardBlurEnabled = LocalBlurEnabled.current &&
         NaturalBlurDefaults.supportsHardwareBlur &&
@@ -495,6 +513,12 @@ fun TabsPullMorphOverlay(
                             ) {
                                 if (page < tabs.size) {
                                     val tab = tabs[page]
+                                    val quantizedSideBlur = when {
+                                        !cardBlurEnabled || absOffset < 0.14f -> null
+                                        absOffset < 0.42f -> sideBlurStep1
+                                        absOffset < 0.72f -> sideBlurStep2
+                                        else -> sideCardBlurEffect
+                                    }
                                     TabWindowFolderCard(
                                         tab = tab,
                                         favicon = favicons[tab.id],
@@ -502,7 +526,7 @@ fun TabsPullMorphOverlay(
                                         isQuickScrubHighlighted = isQuickScrubbing && page == activeScrubPage,
                                         absOffset = absOffset,
                                         blurEnabled = cardBlurEnabled,
-                                        sideBlurEffect = sideCardBlurEffect,
+                                        sideBlurEffect = quantizedSideBlur,
                                         ewLogoRes = logoRes,
                                         hapticsEnabled = hapticsEnabled,
                                         swipeEnabled = openingTabId == null && !isDotScrubbing && !isQuickScrubbing,
@@ -775,9 +799,9 @@ private fun TabWindowFolderCard(
     val errorTintColor = MaterialTheme.colorScheme.error
     val isPastCloseThreshold = -swipeRawDragY.value >= swipeThresholdPx
 
-    // Live Decal-tiled Gaussian blur dissolve on API 31+ (melts smoothly outward with no hard edge)
-    val swipeBlurRadiusPx = if (blurEnabled && swipeDissolveT > 0.02f) {
-        with(density) { (swipeDissolveT * 22f).dp.toPx() }.roundToInt().toFloat()
+    // Quantized Decal-tiled Gaussian blur dissolve on API 31+ (reuses RenderEffect across 3px steps)
+    val swipeBlurRadiusPx = if (blurEnabled && swipeDissolveT > 0.04f) {
+        ((with(density) { (swipeDissolveT * 22f).dp.toPx() } / 3f).roundToInt() * 3).toFloat()
     } else {
         0f
     }
@@ -945,63 +969,32 @@ private fun TabWindowFolderCard(
             )
             .testTag("tab_folder_${tab.id}"),
     ) {
-        if (!blurEnabled || sideBlurEffect == null) {
-            TabFolderCardInnerContent(
-                tab = tab,
-                label = label,
-                faviconImage = faviconImage,
-                isSelected = isSelected,
-                focusT = focusT,
-                ewLogoRes = ewLogoRes,
-                isInteractive = true,
-                buttonsEnabled = blurAmount < 0.45f && !isClosing,
-                closeSpinProgress = deleteT,
-                onTogglePin = onTogglePin,
-                onClose = triggerButtonDelete,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            if (blurAmount < 0.99f) {
-                TabFolderCardInnerContent(
-                    tab = tab,
-                    label = label,
-                    faviconImage = faviconImage,
-                    isSelected = isSelected,
-                    focusT = focusT,
-                    ewLogoRes = ewLogoRes,
-                    isInteractive = true,
-                    buttonsEnabled = blurAmount < 0.45f && !isClosing,
-                    closeSpinProgress = deleteT,
-                    onTogglePin = onTogglePin,
-                    onClose = triggerButtonDelete,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = (1f - blurAmount).coerceIn(0f, 1f) },
-                )
-            }
-            if (blurAmount > 0.01f) {
-                TabFolderCardInnerContent(
-                    tab = tab,
-                    label = label,
-                    faviconImage = faviconImage,
-                    isSelected = isSelected,
-                    focusT = focusT,
-                    ewLogoRes = ewLogoRes,
-                    isInteractive = false,
-                    buttonsEnabled = false,
-                    closeSpinProgress = 0f,
-                    onTogglePin = {},
-                    onClose = {},
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
+        // Единичный проход рендеринга карточки: без двойного дублирования дерева во время прокрутки
+        TabFolderCardInnerContent(
+            tab = tab,
+            label = label,
+            faviconImage = faviconImage,
+            isSelected = isSelected,
+            focusT = focusT,
+            ewLogoRes = ewLogoRes,
+            isInteractive = blurAmount < 0.45f,
+            buttonsEnabled = blurAmount < 0.45f && !isClosing,
+            closeSpinProgress = deleteT,
+            onTogglePin = onTogglePin,
+            onClose = triggerButtonDelete,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (blurEnabled && sideBlurEffect != null) {
+                        Modifier.graphicsLayer {
                             clip = true
                             renderEffect = sideBlurEffect
-                            alpha = blurAmount
-                        },
-                )
-            }
-        }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        )
 
         // Subtle red tint wash on X-button delete or swipe-up past threshold
         val washAlpha = maxOf(deleteT * 0.24f, dragHintAlpha * 0.14f)

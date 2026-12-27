@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -463,12 +464,13 @@ fun BrowserApp(
         if (!shouldCapture) {
             orbBackdropBitmap = null
         } else if (!state.isAnyOverlayOpen && !isTabsQuickScrubbing) {
-            val minIntervalMs = if (dockPinState == DockPinState.BAR) 55L else 85L
-            val idleIntervalMs = if (dockPinState == DockPinState.BAR) 420L else 120L
+            // Значительно снижаем частоту software wv.draw() и используем компактный RGB_565 буфер (0.16x)
+            val minIntervalMs = if (dockPinState == DockPinState.BAR) 420L else 260L
+            val idleIntervalMs = if (dockPinState == DockPinState.BAR) 2200L else 950L
             orbBlurLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 var lastCaptureMs = 0L
                 val captureNow: () -> Boolean = {
-                    val bmp = webViewPool.captureSnapshot(activeTab.id, scale = 0.22f)
+                    val bmp = webViewPool.captureSnapshot(activeTab.id, scale = 0.16f)
                     if (bmp != null) {
                         lastCaptureMs = android.os.SystemClock.uptimeMillis()
                         try {
@@ -751,10 +753,14 @@ fun BrowserApp(
         onDispose { webViewPool.destroyAll() }
     }
 
-    val anyOverlayOrPull = state.isAnyOverlayOpen ||
-        tabsPullProgress.value > 0.05f ||
-        pinnedPullProgress.value > 0.05f ||
-        settingsPullProgress.value > 0.05f
+    val anyPullPastThreshold by remember {
+        derivedStateOf {
+            tabsPullProgress.value > 0.05f ||
+                pinnedPullProgress.value > 0.05f ||
+                settingsPullProgress.value > 0.05f
+        }
+    }
+    val anyOverlayOrPull = state.isAnyOverlayOpen || anyPullPastThreshold
 
     val isModalTutorial = state.tutorialStep == TutorialStep.WELCOME ||
         state.tutorialStep == TutorialStep.GESTURE_TIPS ||
@@ -830,11 +836,13 @@ fun BrowserApp(
         }
     }
 
-    val maxPullBlur = maxOf(
-        tabsPullProgress.value,
-        pinnedPullProgress.value,
-        settingsPullProgress.value,
-    )
+    val isHomeOverlayCovered = anyOverlayOrPull ||
+        anyFrostedDialogOpen ||
+        linkMenuVisible ||
+        showPermissionsPrompt ||
+        showDefaultBrowserPrompt ||
+        activeFileChooserRequest != null ||
+        isModalTutorial
 
     NaturalBlurHost(
         isOverlayActive = state.isAnyOverlayOpen ||
@@ -843,7 +851,13 @@ fun BrowserApp(
             showPermissionsPrompt ||
             showDefaultBrowserPrompt ||
             activeFileChooserRequest != null,
-        externalBlurProgress = maxPullBlur,
+        externalBlurProgressProvider = {
+            maxOf(
+                tabsPullProgress.value,
+                pinnedPullProgress.value,
+                settingsPullProgress.value,
+            )
+        },
         blurEnabled = !state.settings.lowEndDeviceMode,
         onDismissOverlay = {
             if (receivedNearbyUrl != null) {
@@ -895,6 +909,7 @@ fun BrowserApp(
                         showBackgroundDots = state.settings.backgroundDotsEnabled,
                         animationsEnabled = state.settings.animationsEnabled,
                         gyroPerspectiveEnabled = state.settings.gyroLogoPerspectiveEnabled,
+                        isBackgroundPaused = isHomeOverlayCovered,
                     )
                 } else {
                     BrowserScreen(
@@ -1028,9 +1043,7 @@ fun BrowserApp(
                 isTabsOverlayOpen = state.isTabsOverlayOpen ||
                     state.isPinnedTabsOverlayOpen ||
                     state.isSettingsOverlayOpen ||
-                    tabsPullProgress.value > 0.05f ||
-                    pinnedPullProgress.value > 0.05f ||
-                    settingsPullProgress.value > 0.05f,
+                    anyPullPastThreshold,
                 tabsPullProgress = tabsPullProgress.value,
                 pinnedPullProgress = pinnedPullProgress.value,
                 settingsPullProgress = settingsPullProgress.value,
@@ -1147,7 +1160,9 @@ fun BrowserApp(
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 val isLandscapeBanner = maxWidth > maxHeight
-                val tabsOrPinnedOpen = tabsPullProgress.value > 0.2f || pinnedPullProgress.value > 0.2f
+                val tabsOrPinnedOpen by remember {
+                    derivedStateOf { tabsPullProgress.value > 0.2f || pinnedPullProgress.value > 0.2f }
+                }
                 val bottomPadding = when {
                     isLandscapeBanner -> 16.dp
                     tabsOrPinnedOpen -> 18.dp
