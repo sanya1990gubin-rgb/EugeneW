@@ -79,6 +79,7 @@ fun InteractiveLogoCanvas(
     animationsEnabled: Boolean = true,
     gyroPerspectiveEnabled: Boolean = true,
     isBackgroundPaused: Boolean = false,
+    applySystemBarInsets: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
@@ -154,16 +155,22 @@ fun InteractiveLogoCanvas(
         }
     }
 
-    val idleTransition = rememberInfiniteTransition(label = "ew_logo_idle")
-    val idleFloatPx by idleTransition.animateFloat(
-        initialValue = -7f,
-        targetValue = 7f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "ew_logo_idle_float",
-    )
+    val runIdleFloat = animationsEnabled && !isBackgroundPaused && !isDragging
+    val idleFloatPx = if (runIdleFloat) {
+        val idleTransition = rememberInfiniteTransition(label = "ew_logo_idle")
+        val value by idleTransition.animateFloat(
+            initialValue = -7f,
+            targetValue = 7f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 5200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "ew_logo_idle_float",
+        )
+        value
+    } else {
+        0f
+    }
 
     val idleActiveWeight by animateFloatAsState(
         targetValue = if (isDragging || !animationsEnabled) 0f else 1f,
@@ -235,10 +242,20 @@ fun InteractiveLogoCanvas(
         contentAlignment = Alignment.Center,
     ) {
         if (showBackgroundDots && animationsEnabled) {
-            val gyroBgMaxPx = with(density) { 14.dp.toPx() }
+            val degToRad = (PI / 180.0).toFloat()
             ConstellationNetworkBackground(
                 logoCollider = logoCollider,
                 isPaused = isBackgroundPaused,
+                gyroTiltXProvider = if (gyroPerspectiveEnabled) {
+                    { sin(tiltState.rollDeg * degToRad).coerceIn(-1f, 1f) }
+                } else {
+                    null
+                },
+                gyroTiltYProvider = if (gyroPerspectiveEnabled) {
+                    { sin(tiltState.pitchDeg * degToRad).coerceIn(-1f, 1f) }
+                } else {
+                    null
+                },
                 onLogoImpact = {
                     if (animationsEnabled && !isDragging && !squashX.isRunning) {
                         scope.launch {
@@ -253,30 +270,26 @@ fun InteractiveLogoCanvas(
                         }
                     }
                 },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        if (gyroPerspectiveEnabled) {
-                            val degToRad = (PI / 180.0).toFloat()
-                            val gx = sin(tiltState.rollDeg * degToRad)
-                            val gy = sin(tiltState.pitchDeg * degToRad)
-                            translationX = gx * gyroBgMaxPx
-                            translationY = gy * gyroBgMaxPx
-                            scaleX = 1.06f
-                            scaleY = 1.06f
-                        }
-                    },
+                modifier = Modifier.fillMaxSize(),
             )
         }
 
-        val logoWidth = (maxWidth * 0.48f).coerceIn(148.dp, 224.dp)
+        val logoWidth = (maxWidth * 0.48f).coerceAtMost(224.dp).coerceAtLeast(72.dp)
+        val isCompactPane = !applySystemBarInsets && (maxHeight < 280.dp || maxWidth < 280.dp)
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(bottom = 52.dp),
+                .then(
+                    if (applySystemBarInsets) {
+                        Modifier
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .padding(bottom = 52.dp)
+                    } else {
+                        Modifier.padding(bottom = if (isCompactPane) 8.dp else 18.dp)
+                    },
+                ),
         ) {
             // Неподвижный приёмник жестов — координаты pointerInput никогда не «убегают» под пальцем
             Box(

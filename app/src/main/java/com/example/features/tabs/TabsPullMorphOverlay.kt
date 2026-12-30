@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.VerticalSplit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -125,6 +126,8 @@ fun TabsPullMorphOverlay(
     onCloseTab: (String) -> Unit,
     onNewTab: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenInSplitScreen: (String) -> Unit = {},
+    snapshotBackdrop: androidx.compose.ui.graphics.ImageBitmap? = null,
     restoredTabEvent: Pair<String, Long>? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -143,6 +146,7 @@ fun TabsPullMorphOverlay(
             desiredHeight = 372.dp,
             testTag = if (isPinnedMode) "pinned_tabs_pull_overlay" else "tabs_pull_overlay",
             anchorToBottom = isHomeOrigin,
+            snapshotBackdrop = snapshotBackdrop,
             modifier = modifier,
         ) { _, _ -> }
         return
@@ -292,6 +296,7 @@ fun TabsPullMorphOverlay(
             sheetScaleMultiplier = sheetScaleMult,
             ghostIconAlphaOverride = ghostAlphaOverride,
             alwaysKeepContentMounted = useHomeBottomMorph && (hasRevealedOnHome || isQuickScrubbing),
+            snapshotBackdrop = snapshotBackdrop,
         ) { contentEase, endWidth ->
             val effectiveContentEase = if (useHomeBottomMorph) {
                 homeVisualReveal
@@ -544,6 +549,11 @@ fun TabsPullMorphOverlay(
                                             tick()
                                             onCloseTab(tab.id)
                                         },
+                                        showSplitButton = !isPinnedMode && tabs.size >= 2 && tab.id != activeTabId,
+                                        onSplitScreen = {
+                                            tick()
+                                            onOpenInSplitScreen(tab.id)
+                                        },
                                     )
                                 } else {
                                     NewTabFolderCard(
@@ -720,6 +730,8 @@ private fun TabWindowFolderCard(
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onClose: () -> Unit,
+    showSplitButton: Boolean = false,
+    onSplitScreen: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -982,6 +994,8 @@ private fun TabWindowFolderCard(
             closeSpinProgress = deleteT,
             onTogglePin = onTogglePin,
             onClose = triggerButtonDelete,
+            showSplitButton = showSplitButton,
+            onSplitScreen = onSplitScreen,
             modifier = Modifier
                 .fillMaxSize()
                 .then(
@@ -1041,6 +1055,8 @@ private fun TabFolderCardInnerContent(
     closeSpinProgress: Float,
     onTogglePin: () -> Unit,
     onClose: () -> Unit,
+    showSplitButton: Boolean = false,
+    onSplitScreen: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val labelColor = lerp(
@@ -1061,6 +1077,33 @@ private fun TabFolderCardInnerContent(
                     .testTag("pin_tab_${tab.id}"),
             ) {
                 TabPinBadge(isPinned = tab.isPinned)
+            }
+            if (showSplitButton) {
+                val splitInteraction = remember { MutableInteractionSource() }
+                IconButton(
+                    onClick = onSplitScreen,
+                    enabled = buttonsEnabled,
+                    interactionSource = splitInteraction,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .ewPressScale(splitInteraction, pressedScale = 0.82f)
+                        .testTag("split_tab_${tab.id}"),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerticalSplit,
+                            contentDescription = "Открыть рядом (2 вкладки)",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
             }
             val closeInteraction = remember { MutableInteractionSource() }
             IconButton(

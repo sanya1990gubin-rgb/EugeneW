@@ -69,7 +69,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.example.features.home.DROPLET_MODE_BRIDGE
+import com.example.features.home.computeDropletLinkMetrics
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -163,6 +171,21 @@ fun InteractiveTutorialOverlay(
         ),
         label = "arrow_bounce",
     )
+    val morphOrbit by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 6800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "tutorial_droplet_orbit",
+    )
+    val dropletPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val dropletBridgePath = remember { android.graphics.Path() }
 
     val spotlightRect = when (step) {
         TutorialStep.TAP_SEARCH -> plusButtonBounds
@@ -191,6 +214,64 @@ fun InteractiveTutorialOverlay(
                         onClick = {},
                     ),
             )
+            // Фоновое морфирование единой жидкой субстанции вокруг приветствия/подсказок
+            val modalBlobColor = if (isDark) Color.White else Color(0xFF18181B)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cw = size.width
+                val ch = size.height
+                val native = drawContext.canvas.nativeCanvas
+                dropletPaint.color = modalBlobColor.toArgb()
+                dropletPaint.alpha = 255
+                val saveId = native.saveLayerAlpha(0f, 0f, cw, ch, if (isDark) 42 else 28)
+                val cx = cw * 0.5f
+                val cy = ch * 0.5f
+                val baseR = minOf(cw, ch) * 0.34f
+                val count = 10
+                val px = FloatArray(count)
+                val py = FloatArray(count)
+                val pr = FloatArray(count)
+                for (i in 0 until count) {
+                    val ang = morphOrbit + i * (2f * PI.toFloat() / count)
+                    val wobble = sin(morphOrbit * 2f + i * 1.3f) * baseR * 0.16f
+                    px[i] = cx + cos(ang) * (baseR + wobble)
+                    py[i] = cy + sin(ang) * (baseR * 0.82f + wobble * 0.7f)
+                    pr[i] = with(density) { (11f + 4.5f * sin(morphOrbit * 1.5f + i)).dp.toPx() }
+                }
+                val connectD = minOf(cw, ch) * 0.32f
+                for (i in 0 until count) {
+                    for (j in i + 1 until count) {
+                        val dx = px[j] - px[i]
+                        val dy = py[j] - py[i]
+                        val dSq = dx * dx + dy * dy
+                        if (dSq >= connectD * connectD || dSq < 0.01f) continue
+                        val dist = sqrt(dSq)
+                        val metrics = computeDropletLinkMetrics(dist, pr[i], pr[j], connectD, 1f)
+                        if (metrics.mode == DROPLET_MODE_BRIDGE) {
+                            val inv = 1f / dist
+                            val ux = dx * inv
+                            val uy = dy * inv
+                            val nx = -uy
+                            val ny = ux
+                            val cA = cos(metrics.baseHalfAngleA)
+                            val sA = sin(metrics.baseHalfAngleA)
+                            val mid = (pr[i] + (dist - pr[i] - pr[j]) * 0.5f).coerceIn(0f, dist)
+                            val mx = px[i] + ux * mid
+                            val my = py[i] + uy * mid
+                            val rim = 0.5f * (pr[i] + pr[j]) * sA
+                            val ctrl = (metrics.waistHalfWidth * 1.48f - 0.48f * rim).coerceIn(-rim * 0.1f, rim)
+                            dropletBridgePath.rewind()
+                            dropletBridgePath.moveTo(px[i] + (ux * cA + nx * sA) * pr[i], py[i] + (uy * cA + ny * sA) * pr[i])
+                            dropletBridgePath.quadTo(mx + nx * ctrl, my + ny * ctrl, px[j] + (-ux * cA + nx * sA) * pr[j], py[j] + (-uy * cA + ny * sA) * pr[j])
+                            dropletBridgePath.lineTo(px[j] + (-ux * cA - nx * sA) * pr[j], py[j] + (-uy * cA - ny * sA) * pr[j])
+                            dropletBridgePath.quadTo(mx - nx * ctrl, my - ny * ctrl, px[i] + (ux * cA - nx * sA) * pr[i], py[i] + (uy * cA - ny * sA) * pr[i])
+                            dropletBridgePath.close()
+                            native.drawPath(dropletBridgePath, dropletPaint)
+                        }
+                    }
+                    native.drawCircle(px[i], py[i], pr[i], dropletPaint)
+                }
+                native.restoreToCount(saveId)
+            }
         } else if (hasSpotlightHole) {
             val padPx = with(density) { 8.dp.toPx() }
             val scrimColor = Color.Black.copy(alpha = if (isDark) 0.56f else 0.38f)
@@ -227,6 +308,67 @@ fun InteractiveTutorialOverlay(
                     cornerRadius = CornerRadius(corner + expand, corner + expand),
                     style = Stroke(width = with(density) { 2.5.dp.toPx() }),
                 )
+
+                // Морфирующие капли, обтекающие подсвеченную кнопку по орбите
+                val native = drawContext.canvas.nativeCanvas
+                dropletPaint.color = ringColor.toArgb()
+                dropletPaint.alpha = 255
+                val cx = holeLeft + holeW * 0.5f
+                val cy = holeTop + holeH * 0.5f
+                val rx = holeW * 0.56f
+                val ry = holeH * 0.64f
+                val orbCount = 6
+                val orbX = FloatArray(orbCount)
+                val orbY = FloatArray(orbCount)
+                val orbR = FloatArray(orbCount)
+                val saveId = native.saveLayerAlpha(
+                    (holeLeft - 48f).coerceAtLeast(0f),
+                    (holeTop - 48f).coerceAtLeast(0f),
+                    (holeLeft + holeW + 48f).coerceAtMost(size.width),
+                    (holeTop + holeH + 48f).coerceAtMost(size.height),
+                    190,
+                )
+                for (i in 0 until orbCount) {
+                    val ang = morphOrbit * 1.4f + i * (2f * PI.toFloat() / orbCount)
+                    val swell = 0.75f + 0.35f * sin(morphOrbit * 3f + i * 1.7f)
+                    orbX[i] = cx + cos(ang) * rx
+                    orbY[i] = cy + sin(ang) * ry
+                    orbR[i] = with(density) { 5.2.dp.toPx() } * swell
+                }
+                val orbConnect = maxOf(holeW, holeH) * 0.62f
+                for (i in 0 until orbCount) {
+                    val next = (i + 1) % orbCount
+                    val dx = orbX[next] - orbX[i]
+                    val dy = orbY[next] - orbY[i]
+                    val dSq = dx * dx + dy * dy
+                    if (dSq < orbConnect * orbConnect && dSq > 0.01f) {
+                        val dist = sqrt(dSq)
+                        val metrics = computeDropletLinkMetrics(dist, orbR[i], orbR[next], orbConnect, 1f)
+                        if (metrics.mode == DROPLET_MODE_BRIDGE) {
+                            val inv = 1f / dist
+                            val ux = dx * inv
+                            val uy = dy * inv
+                            val nx = -uy
+                            val ny = ux
+                            val cA = cos(metrics.baseHalfAngleA)
+                            val sA = sin(metrics.baseHalfAngleA)
+                            val mid = (orbR[i] + (dist - orbR[i] - orbR[next]) * 0.5f).coerceIn(0f, dist)
+                            val mx = orbX[i] + ux * mid
+                            val my = orbY[i] + uy * mid
+                            val rim = 0.5f * (orbR[i] + orbR[next]) * sA
+                            val ctrl = (metrics.waistHalfWidth * 1.48f - 0.48f * rim).coerceIn(-rim * 0.1f, rim)
+                            dropletBridgePath.rewind()
+                            dropletBridgePath.moveTo(orbX[i] + (ux * cA + nx * sA) * orbR[i], orbY[i] + (uy * cA + ny * sA) * orbR[i])
+                            dropletBridgePath.quadTo(mx + nx * ctrl, my + ny * ctrl, orbX[next] + (-ux * cA + nx * sA) * orbR[next], orbY[next] + (-uy * cA + ny * sA) * orbR[next])
+                            dropletBridgePath.lineTo(orbX[next] + (-ux * cA - nx * sA) * orbR[next], orbY[next] + (-uy * cA - ny * sA) * orbR[next])
+                            dropletBridgePath.quadTo(mx - nx * ctrl, my - ny * ctrl, orbX[i] + (ux * cA - nx * sA) * orbR[i], orbY[i] + (uy * cA - ny * sA) * orbR[i])
+                            dropletBridgePath.close()
+                            native.drawPath(dropletBridgePath, dropletPaint)
+                        }
+                    }
+                    native.drawCircle(orbX[i], orbY[i], orbR[i], dropletPaint)
+                }
+                native.restoreToCount(saveId)
             }
         }
 

@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.core.media.ImageDownloader
 import com.example.core.model.BrowserSettings
 import com.example.core.model.PendingDownloadRequest
 import com.example.core.model.PendingExternalIntentRequest
@@ -53,6 +54,9 @@ import com.example.core.security.AdBlockerEngine
 import com.example.core.security.BrowserSecurity
 import com.example.core.security.RedirectChainGuard
 import com.example.core.security.TrackerBlocklist
+import com.example.core.ui.SiteThemeExtractor
+import com.example.features.browser.ReaderArticle
+import com.example.features.browser.ReaderExtractor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -126,6 +130,99 @@ class ChromiumWebViewPool(
     private val _customVideoView = MutableStateFlow<View?>(null)
     val customVideoView: StateFlow<View?> = _customVideoView.asStateFlow()
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+    private var pullRefreshDeltaListener: ((Float) -> Unit)? = null
+    private var pullRefreshReleaseListener: (() -> Unit)? = null
+
+    fun setPullRefreshListeners(
+        onDelta: ((Float) -> Unit)?,
+        onRelease: (() -> Unit)?,
+    ) {
+        pullRefreshDeltaListener = onDelta
+        pullRefreshReleaseListener = onRelease
+    }
+
+    fun detachCustomVideoView(): View? {
+        val current = _customVideoView.value ?: return null
+        _customVideoView.value = null
+        (current.parent as? ViewGroup)?.removeView(current)
+        return current
+    }
+
+    fun reattachCustomVideoView(view: View) {
+        (view.parent as? ViewGroup)?.removeView(view)
+        _customVideoView.value = view
+    }
+
+    fun closeDetachedVideoView(view: View?) {
+        val cb = customViewCallback
+        customViewCallback = null
+        (view?.parent as? ViewGroup)?.removeView(view)
+        _customVideoView.value = null
+        try {
+            cb?.onCustomViewHidden()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun extractReaderArticle(tabId: String, onResult: (ReaderArticle?) -> Unit) {
+        val wv = webViews[tabId]
+        if (wv == null) {
+            onResult(null)
+            return
+        }
+        val sourceUrl = wv.url.orEmpty()
+        try {
+            wv.evaluateJavascript(ReaderExtractor.EXTRACT_READER_ARTICLE_JS) { raw ->
+                onResult(ReaderExtractor.parseExtractedJson(raw, sourceUrl))
+            }
+        } catch (_: Exception) {
+            onResult(null)
+        }
+    }
+
+    fun extractSelectionForClip(
+        tabId: String,
+        onResult: (text: String, sourceUrl: String) -> Unit,
+    ) {
+        val wv = webViews[tabId]
+        if (wv == null) {
+            onResult("", "")
+            return
+        }
+        val sourceUrl = wv.url.orEmpty()
+        val js = "(function(){try{var s=(window.getSelection?window.getSelection().toString():'').trim();if(s)return s;var m=document.querySelector('meta[name=\"description\"]');return m&&m.content?m.content.trim():document.title||'';}catch(e){return document.title||'';}})();"
+        try {
+            wv.evaluateJavascript(js) { raw ->
+                val cleaned = try {
+                    if (!raw.isNullOrBlank() && raw.startsWith("\"")) {
+                        org.json.JSONObject("{\"v\":$raw}").getString("v")
+                    } else {
+                        raw.orEmpty()
+                    }
+                } catch (_: Exception) {
+                    ""
+                }.trim()
+                onResult(cleaned.take(600), sourceUrl)
+            }
+        } catch (_: Exception) {
+            onResult(wv.title.orEmpty().take(300), sourceUrl)
+        }
+    }
+
+    private fun extractSiteThemeColor(webView: WebView?, tabId: String) {
+        val wv = webView ?: return
+        if (!currentSettings.siteThemeColorEnabled) return
+        try {
+            wv.evaluateJavascript(SiteThemeExtractor.EXTRACT_THEME_COLOR_JS) { raw ->
+                val argb = SiteThemeExtractor.parseCssColor(raw)
+                if (argb != null) {
+                    callbacks.onSiteThemeColorChanged(tabId, argb)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     fun exitFullscreenVideo() {
         val cb = customViewCallback
@@ -342,23 +439,51 @@ class ChromiumWebViewPool(
                 notifyVisualChanged()
             }
 
-            // Record exact last tap location natively (zero JS bridge) so downloads launch the orb from the clicked button
+            // Record exact last tap location natively (zero JS bridge) for downloads, link peek, image clip & dot pull-refresh
             var downX = 0f
             var downY = 0f
+            var lastMoveY = 0f
+            var isPullingTop = false
             @SuppressLint("ClickableViewAccessibility")
             setOnTouchListener { view, event ->
+                val wv = view as? WebView
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         downX = event.rawX
                         downY = event.rawY
+                        lastMoveY = event.rawY
+                        isPullingTop = false
                     }
-                    MotionEvent.ACTION_UP -> {
-                        if (hypot(event.rawX - downX, event.rawY - downY) < 28f) {
+                    MotionEvent.ACTION_MOVE -> {
+                        val dy = event.rawY - lastMoveY
+                        lastMoveY = event.rawY
+                        val totalDy = event.rawY - downY
+                        val totalDx = kotlin.math.abs(event.rawX - downX)
+                        if (currentSettings.dotPullRefreshEnabled &&
+                            wv != null &&
+                            wv.scrollY <= 0 &&
+                            totalDy > 24f &&
+                            totalDy > totalDx * 1.45f &&
+                            dy > 0f
+                        ) {
+                            isPullingTop = true
+                            pullRefreshDeltaListener?.invoke(dy)
+                        } else if (isPullingTop) {
+                            pullRefreshDeltaListener?.invoke(dy)
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (isPullingTop) {
+                            isPullingTop = false
+                            pullRefreshReleaseListener?.invoke()
+                        } else if (event.actionMasked == MotionEvent.ACTION_UP &&
+                            hypot(event.rawX - downX, event.rawY - downY) < 28f
+                        ) {
                             lastTapByTab[tabId] = TapOrigin(
                                 screenX = event.rawX,
                                 screenY = event.rawY,
                                 uptimeMs = SystemClock.uptimeMillis(),
-                                pageUrl = (view as? WebView)?.url.orEmpty(),
+                                pageUrl = wv?.url.orEmpty(),
                             )
                         }
                     }
@@ -366,8 +491,94 @@ class ChromiumWebViewPool(
                 false
             }
 
+            setOnLongClickListener { view ->
+                val wv = view as? WebView ?: return@setOnLongClickListener false
+                val hit = wv.hitTestResult
+                val tapX = lastTapByTab[tabId]?.screenX ?: downX
+                val tapY = lastTapByTab[tabId]?.screenY ?: downY
+                val pageUrl = wv.url.orEmpty()
+                when (hit.type) {
+                    WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                        val fallbackImg = hit.extra?.takeIf { ImageDownloader.isSupportedImageSource(it) }
+                        val handler = android.os.Handler(android.os.Looper.getMainLooper()) { message ->
+                            val anchorUrl = message.data?.getString("url")?.takeIf { BrowserSecurity.isSafeWebUrl(it) }
+                            val srcUrl = message.data?.getString("src")?.takeIf { ImageDownloader.isSupportedImageSource(it) }
+                                ?: fallbackImg
+                            val fullRes = ImageDownloader.extractGoogleFullResUrl(anchorUrl, srcUrl)
+                            val targetImg = fullRes ?: srcUrl
+                            when {
+                                !targetImg.isNullOrBlank() && ImageDownloader.isSupportedImageSource(targetImg) -> {
+                                    val thumb = srcUrl?.takeIf { it != targetImg }
+                                    callbacks.onImageLongPressedWithLink(
+                                        imageUrl = targetImg,
+                                        thumbnailUrl = thumb,
+                                        linkUrl = anchorUrl,
+                                        sourceUrl = pageUrl,
+                                        screenX = tapX,
+                                        screenY = tapY,
+                                    )
+                                }
+                                !anchorUrl.isNullOrBlank() && currentSettings.linkPeekEnabled -> {
+                                    callbacks.onLinkLongPressed(anchorUrl, tapX, tapY)
+                                }
+                            }
+                            true
+                        }
+                        wv.requestFocusNodeHref(handler.obtainMessage())
+                        true
+                    }
+                    WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
+                        if (currentSettings.linkPeekEnabled) {
+                            val fallbackUrl = hit.extra?.takeIf { BrowserSecurity.isSafeWebUrl(it) }
+                            if (!fallbackUrl.isNullOrBlank()) {
+                                callbacks.onLinkLongPressed(fallbackUrl, tapX, tapY)
+                                return@setOnLongClickListener true
+                            }
+                            val handler = android.os.Handler(android.os.Looper.getMainLooper()) { message ->
+                                val urlFromMsg = message.data?.getString("url")?.takeIf { BrowserSecurity.isSafeWebUrl(it) }
+                                if (!urlFromMsg.isNullOrBlank()) {
+                                    callbacks.onLinkLongPressed(urlFromMsg, tapX, tapY)
+                                }
+                                true
+                            }
+                            wv.requestFocusNodeHref(handler.obtainMessage())
+                            return@setOnLongClickListener true
+                        }
+                        false
+                    }
+                    WebView.HitTestResult.IMAGE_TYPE -> {
+                        val imgUrl = hit.extra
+                        if (!imgUrl.isNullOrBlank() && ImageDownloader.isSupportedImageSource(imgUrl)) {
+                            callbacks.onImageLongPressedWithLink(
+                                imageUrl = imgUrl,
+                                thumbnailUrl = null,
+                                linkUrl = null,
+                                sourceUrl = pageUrl,
+                                screenX = tapX,
+                                screenY = tapY,
+                            )
+                            return@setOnLongClickListener true
+                        }
+                        false
+                    }
+                    else -> false
+                }
+            }
+
             setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
                 val rawUrl = url.orEmpty()
+                if (ImageDownloader.isDataImageUrl(rawUrl)) {
+                    val recentTap = lastTapByTab[tabId]
+                    callbacks.onImageLongPressedWithLink(
+                        imageUrl = rawUrl,
+                        thumbnailUrl = null,
+                        linkUrl = null,
+                        sourceUrl = currentMainHostByTab[tabId]?.let { "https://$it" }.orEmpty(),
+                        screenX = recentTap?.screenX ?: 0f,
+                        screenY = recentTap?.screenY ?: 0f,
+                    )
+                    return@setDownloadListener
+                }
                 val safeUrl = BrowserSecurity.sanitizeAndUpgradeUrl(rawUrl, effectiveHttpsOnly(rawUrl))
                     ?: return@setDownloadListener
                 val safeMime = mimeType.orEmpty().ifBlank { "application/octet-stream" }
@@ -573,6 +784,7 @@ class ChromiumWebViewPool(
                         callbacks.onVisitCommitted(target, title)
                     }
                     injectCosmeticAdBlockIfEnabled(view, target)
+                    extractSiteThemeColor(view, tabId)
                     notifyVisualChanged()
                 }
 
@@ -867,18 +1079,63 @@ class ChromiumWebViewPool(
         }
     }
 
-    fun setActiveTab(tabId: String) {
+    private val pausedTabs = mutableSetOf<String>()
+
+    fun setActiveTab(tabId: String, pausePrevious: Boolean = true) {
         val prevId = activeTabId
-        if (prevId != null && prevId != tabId) {
+        if (pausePrevious && prevId != null && prevId != tabId) {
+            pauseTab(prevId)
+        }
+        activeTabId = tabId
+        resumeTab(tabId)
+    }
+
+    private fun pauseTab(tabId: String) {
+        val wv = webViews[tabId] ?: return
+        if (!pausedTabs.add(tabId)) return
+        try {
+            wv.onPause()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun resumeTab(tabId: String) {
+        val wv = webViews[tabId] ?: return
+        pausedTabs.remove(tabId)
+        try {
+            wv.onResume()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun syncVisibleTabs(visibleTabIds: Set<String>, resumeTimers: Boolean = true) {
+        if (resumeTimers) {
             try {
-                webViews[prevId]?.onPause()
+                // Resume global JS timers only when at least one WebView is actively shown
+                if (visibleTabIds.isNotEmpty()) {
+                    webViews[visibleTabIds.first()]?.resumeTimers()
+                }
             } catch (_: Exception) {
             }
         }
-        activeTabId = tabId
-        try {
-            webViews[tabId]?.onResume()
-        } catch (_: Exception) {
+        for (id in webViews.keys) {
+            if (id in visibleTabIds) {
+                resumeTab(id)
+            } else {
+                pauseTab(id)
+            }
+        }
+    }
+
+    fun pauseAll(pauseJsTimers: Boolean = false) {
+        for (id in webViews.keys) {
+            pauseTab(id)
+        }
+        if (pauseJsTimers) {
+            try {
+                webViews.values.firstOrNull()?.pauseTimers()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -890,8 +1147,8 @@ class ChromiumWebViewPool(
         return try {
             val safeScale = scale.coerceIn(0.12f, 0.75f)
             val isLowResBlur = safeScale <= 0.25f
-            val maxW = if (isLowResBlur) 192 else 540
-            val maxH = if (isLowResBlur) 384 else 960
+            val maxW = if (isLowResBlur) 240 else 540
+            val maxH = if (isLowResBlur) 480 else 960
             val bmpW = (w * safeScale).toInt().coerceIn(1, maxW)
             val bmpH = (h * safeScale).toInt().coerceIn(1, maxH)
             val bitmap = if (isLowResBlur) {
@@ -901,7 +1158,7 @@ class ChromiumWebViewPool(
                 if (existing != null && !existing.isRecycled && existing.width == bmpW && existing.height == bmpH) {
                     existing
                 } else {
-                    Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.RGB_565).also {
+                    Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888).also {
                         snapshotPool[idx] = it
                     }
                 }
@@ -935,6 +1192,24 @@ class ChromiumWebViewPool(
     }
 
     fun canGoBack(tabId: String): Boolean = webViews[tabId]?.canGoBack() == true
+
+    fun getUserAgent(tabId: String): String =
+        webViews[tabId]?.settings?.userAgentString.orEmpty()
+
+    fun extractPageImages(tabId: String, onResult: (List<String>) -> Unit) {
+        val wv = webViews[tabId]
+        if (wv == null) {
+            onResult(emptyList())
+            return
+        }
+        try {
+            wv.evaluateJavascript(ImageDownloader.EXTRACT_PAGE_IMAGES_JS) { raw ->
+                onResult(ImageDownloader.parseExtractedImagesJson(raw))
+            }
+        } catch (_: Exception) {
+            onResult(emptyList())
+        }
+    }
 
     fun destroyTab(tabId: String) {
         redirectGuard.clearTab(tabId)
@@ -976,6 +1251,7 @@ fun ChromiumWebViewHost(
     pool: ChromiumWebViewPool,
     pendingCommand: EngineCommand?,
     onCommandHandled: () -> Unit,
+    pausePreviousOnAttach: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     LaunchedEffect(pendingCommand) {
@@ -1015,8 +1291,11 @@ fun ChromiumWebViewHost(
                         target.loadUrl(it)
                     }
                 }
-                pool.setActiveTab(tabId)
+                pool.setActiveTab(tabId, pausePrevious = pausePreviousOnAttach)
             }
+        },
+        onRelease = { container ->
+            container.removeAllViews()
         },
     )
 

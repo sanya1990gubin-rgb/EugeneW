@@ -99,6 +99,8 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.data.AppUpdateChecker
+import com.example.core.model.AnimationMode
+import com.example.core.model.DeviceLayoutMode
 import com.example.core.model.BrowserSettings
 import com.example.core.model.HomeShortcut
 import com.example.core.model.TranslateLanguage
@@ -111,9 +113,13 @@ import com.example.core.security.OrbotStatus
 import com.example.core.security.PrivacyPolicyDialog
 import com.example.core.security.ProxyAndDiagnostics
 import com.example.core.model.ProxyMode
+import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Policy
+import androidx.compose.material.icons.rounded.Preview
+import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.OutlinedTextField
@@ -555,6 +561,52 @@ fun SettingsPanelContent(
                                     onUpdateSettings { it.copy(immersiveCardsEnabled = enabled) }
                                 },
                             )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            SettingsSectionLabel("Живой браузер 1.3")
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Palette,
+                                title = "Цвет сайта в доке",
+                                description = "Пилюля и акценты плавно перетекают в оттенок страницы",
+                                checked = settings.siteThemeColorEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_site_theme_color",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(siteThemeColorEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Swipe,
+                                title = "Жидкие свайпы от края",
+                                description = "Тянущаяся капля «назад» и «вперёд» по краям экрана",
+                                checked = settings.edgeGesturesEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_edge_gestures",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(edgeGesturesEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Refresh,
+                                title = "Обновление сеткой точек",
+                                description = "Натяжение связей и бегущий импульс при обновлении",
+                                checked = settings.dotPullRefreshEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_dot_pull_refresh",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(dotPullRefreshEnabled = enabled) }
+                                },
+                            )
+                            SettingToggleRow(
+                                icon = Icons.Rounded.Preview,
+                                title = "Заглянуть по ссылке",
+                                description = "Долгое нажатие открывает живое окошко предпросмотра",
+                                checked = settings.linkPeekEnabled,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_link_peek",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(linkPeekEnabled = enabled) }
+                                },
+                            )
                             Spacer(modifier = Modifier.height(6.dp))
                         }
 
@@ -570,6 +622,152 @@ fun SettingsPanelContent(
                                     onUpdateSettings { it.copy(backgroundDotsEnabled = enabled) }
                                 },
                             )
+                            SettingsSectionLabel("Режим анимаций")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val modes = listOf(
+                                    AnimationMode.MAXIMUM to "Максимум",
+                                    AnimationMode.CALM to "Спокойно",
+                                    AnimationMode.OFF to "Выкл",
+                                )
+                                modes.forEach { (mode, label) ->
+                                    val selected = settings.animationMode == mode &&
+                                        (settings.animationsEnabled || mode == AnimationMode.OFF)
+                                    val bg by animateColorAsState(
+                                        targetValue = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                        },
+                                        label = "anim_mode_bg",
+                                    )
+                                    val fg by animateColorAsState(
+                                        targetValue = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        label = "anim_mode_fg",
+                                    )
+                                    val pillInteraction = remember { MutableInteractionSource() }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .ewPressScale(pillInteraction, pressedScale = 0.94f)
+                                            .height(42.dp)
+                                            .clip(EwShapes.Pill)
+                                            .background(bg)
+                                            .clickable(
+                                                interactionSource = pillInteraction,
+                                                indication = null,
+                                                onClick = {
+                                                    tick()
+                                                    onUpdateSettings {
+                                                        it.copy(
+                                                            animationMode = mode,
+                                                            animationsEnabled = mode != AnimationMode.OFF,
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                            .testTag("animation_mode_${mode.storageValue}"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = fg,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            val currentDeviceInfo = com.example.core.ui.LocalDeviceLayoutInfo.current
+                            SettingsSectionLabel("Режим устройства")
+                            Text(
+                                text = "Определено автоматически: ${currentDeviceInfo.detectionLabelRu}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val layoutModes = listOf(
+                                    DeviceLayoutMode.AUTO to "Авто",
+                                    DeviceLayoutMode.PHONE to "Телефон",
+                                    DeviceLayoutMode.TABLET to "Планшет",
+                                )
+                                layoutModes.forEach { (layoutMode, label) ->
+                                    val selected = settings.deviceLayoutMode == layoutMode
+                                    val bg by animateColorAsState(
+                                        targetValue = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                        },
+                                        label = "device_mode_bg",
+                                    )
+                                    val fg by animateColorAsState(
+                                        targetValue = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        label = "device_mode_fg",
+                                    )
+                                    val pillInteraction = remember { MutableInteractionSource() }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .ewPressScale(pillInteraction, pressedScale = 0.94f)
+                                            .height(42.dp)
+                                            .clip(EwShapes.Pill)
+                                            .background(bg)
+                                            .clickable(
+                                                interactionSource = pillInteraction,
+                                                indication = null,
+                                                onClick = {
+                                                    tick()
+                                                    onUpdateSettings {
+                                                        it.copy(deviceLayoutMode = layoutMode)
+                                                    }
+                                                },
+                                            )
+                                            .testTag("device_mode_${layoutMode.storageValue}"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = fg,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            SettingToggleRow(
+                                icon = Icons.Rounded.BatterySaver,
+                                title = "Учитывать систему и батарею",
+                                description = "Автоматически снижать движение при экономии заряда и системном флаге",
+                                checked = settings.respectSystemMotion,
+                                hapticsEnabled = settings.hapticsEnabled,
+                                testTag = "toggle_respect_system_motion",
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings { it.copy(respectSystemMotion = enabled) }
+                                },
+                            )
                             SettingToggleRow(
                                 icon = Icons.Rounded.Animation,
                                 title = stringResource(R.string.settings_animations),
@@ -578,7 +776,18 @@ fun SettingsPanelContent(
                                 hapticsEnabled = settings.hapticsEnabled,
                                 testTag = "toggle_animations",
                                 onCheckedChange = { enabled ->
-                                    onUpdateSettings { it.copy(animationsEnabled = enabled) }
+                                    onUpdateSettings {
+                                        it.copy(
+                                            animationsEnabled = enabled,
+                                            animationMode = if (enabled && it.animationMode == AnimationMode.OFF) {
+                                                AnimationMode.MAXIMUM
+                                            } else if (!enabled) {
+                                                AnimationMode.OFF
+                                            } else {
+                                                it.animationMode
+                                            },
+                                        )
+                                    }
                                 },
                             )
                             SettingToggleRow(

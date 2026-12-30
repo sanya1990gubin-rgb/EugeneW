@@ -65,6 +65,7 @@ fun SettingsPullMorphOverlay(
     permissionStatuses: Map<BrowserPermissionType, Boolean> = emptyMap(),
     onRequestPermission: (BrowserPermissionType) -> Unit = {},
     onDismiss: () -> Unit,
+    snapshotBackdrop: androidx.compose.ui.graphics.ImageBitmap? = null,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -124,6 +125,7 @@ fun SettingsPullMorphOverlay(
             anchorToBottom = isHomeOrigin,
             ghostIconAlphaOverride = ghostAlpha,
             alwaysKeepContentMounted = hasRevealed || isDraggingSheet,
+            snapshotBackdrop = snapshotBackdrop,
         ) { _, _ ->
             val horizontalCloseDrag = Modifier.pointerInput(Unit) {
                 val velocityTracker = VelocityTracker()

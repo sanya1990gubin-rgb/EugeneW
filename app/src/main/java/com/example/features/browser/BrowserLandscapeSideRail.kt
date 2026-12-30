@@ -32,8 +32,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +63,7 @@ import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurSurface
 import com.example.core.model.BrowserTab
 import com.example.core.motion.ewPressScale
+import com.example.features.dock.menuQuickSwipeOrTapGesture
 
 /**
  * Vertical frosted side rail displayed on the right edge in landscape orientation.
@@ -87,13 +92,16 @@ fun BrowserLandscapeSideRail(
     onUrlBarClick: () -> Unit,
     onTabsClick: () -> Unit,
     onMenuClick: () -> Unit,
+    onMenuQuickSwipeStart: (Offset) -> Unit = {},
+    onMenuQuickSwipeMove: (Offset) -> Unit = {},
+    onMenuQuickSwipeEnd: (Offset, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
     val backInteraction = remember { MutableInteractionSource() }
     val searchInteraction = remember { MutableInteractionSource() }
     val tabsInteraction = remember { MutableInteractionSource() }
-    val menuInteraction = remember { MutableInteractionSource() }
+    var isMenuPressed by remember { mutableStateOf(false) }
 
     val tick = {
         if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -268,13 +276,14 @@ fun BrowserLandscapeSideRail(
         } else {
             menuCd
         }
-        IconButton(
-            onClick = {
-                tick()
-                onMenuClick()
-            },
-            interactionSource = menuInteraction,
+        val menuPressScale by animateFloatAsState(
+            targetValue = if (isMenuPressed) 0.85f else 1f,
+            animationSpec = com.example.core.motion.EwMotion.TactilePressSpring,
+            label = "landscape_menu_press_scale",
+        )
+        Box(
             modifier = Modifier
+                .size(48.dp)
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
                         onMenuButtonPositioned(coords.boundsInRoot().center)
@@ -283,11 +292,29 @@ fun BrowserLandscapeSideRail(
                 .graphicsLayer {
                     translationX = menuImpactOffset.x
                     translationY = menuImpactOffset.y
-                    scaleX = menuImpactScale
-                    scaleY = menuImpactScale
+                    scaleX = menuImpactScale * menuPressScale
+                    scaleY = menuImpactScale * menuPressScale
                 }
-                .ewPressScale(menuInteraction, pressedScale = 0.85f)
+                .clip(CircleShape)
+                .menuQuickSwipeOrTapGesture(
+                    hapticsEnabled = hapticsEnabled,
+                    isLandscape = true,
+                    onTap = onMenuClick,
+                    onQuickSwipeStart = onMenuQuickSwipeStart,
+                    onQuickSwipeMove = onMenuQuickSwipeMove,
+                    onQuickSwipeEnd = onMenuQuickSwipeEnd,
+                    onPressedChange = { isMenuPressed = it },
+                )
+                .semantics {
+                    contentDescription = effectiveMenuCd
+                    role = Role.Button
+                    onClick {
+                        onMenuClick()
+                        true
+                    }
+                }
                 .testTag("landscape_rail_menu_button"),
+            contentAlignment = Alignment.Center,
         ) {
             MenuDownloadMorphIcon(
                 hasActiveDownloads = hasActiveDownloads,

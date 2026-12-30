@@ -98,8 +98,11 @@ import com.example.core.model.ThemeMode
 import com.example.core.model.TranslateLanguage
 import com.example.core.motion.EwMotion
 import com.example.core.motion.ewPressScale
+import com.example.core.ui.LocalDeviceLayoutInfo
 import com.example.features.browser.BrowserDockBarContent
 import com.example.features.browser.BrowserLandscapeSideRail
+import com.example.features.browser.TabletLeftEdgeNavBar
+import com.example.features.browser.TabletLeftEdgeNavRail
 import com.example.features.browser.tabsQuickScrubOrPullGesture
 import com.example.features.downloads.DownloadsPanelContent
 import com.example.features.library.LibraryPanelContent
@@ -164,6 +167,9 @@ fun MorphingDock(
     onTabsQuickScrubStart: () -> Unit = {},
     onTabsQuickScrubDeltaX: (Float) -> Unit = {},
     onTabsQuickScrubEnd: (cancelled: Boolean) -> Unit = {},
+    onMenuQuickSwipeStart: (Offset) -> Unit = {},
+    onMenuQuickSwipeMove: (Offset) -> Unit = {},
+    onMenuQuickSwipeEnd: (Offset, Boolean) -> Unit = { _, _ -> },
     onPinnedDragDelta: (Float) -> Unit,
     onPinnedDragEnd: (Float) -> Unit,
     onSettingsDragDelta: (Float) -> Unit,
@@ -213,6 +219,13 @@ fun MorphingDock(
     onLinkHoldActionSelected: (com.example.core.share.LinkContextAction) -> Unit = {},
     onLinkHoldMenuDismiss: () -> Unit = {},
     onDismiss: () -> Unit,
+    siteAccentColor: androidx.compose.ui.graphics.Color? = null,
+    onOpenReaderMode: () -> Unit = {},
+    onOpenClippings: () -> Unit = {},
+    onQuickClip: () -> Unit = {},
+    onOpenSplitScreen: () -> Unit = {},
+    onOpenFloatingWindows: (() -> Unit)? = null,
+    onOpenPageImages: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
@@ -238,7 +251,7 @@ fun MorphingDock(
     }
 
     val visualState = when {
-        mode == DockMode.HOME_PLUS -> DockVisualState.HOME_PLUS
+        mode == DockMode.HOME_PLUS && state.splitScreen == null -> DockVisualState.HOME_PLUS
         mode == DockMode.SEARCH -> DockVisualState.SEARCH
         mode == DockMode.LIBRARY -> DockVisualState.LIBRARY
         mode == DockMode.DOWNLOADS -> DockVisualState.DOWNLOADS
@@ -338,6 +351,8 @@ fun MorphingDock(
     ) {
         val maxWidthPx = with(density) { maxWidth.toPx() }
         val maxHeightPx = with(density) { maxHeight.toPx() }
+        val device = LocalDeviceLayoutInfo.current
+        val isTablet = device.isTablet
         val isLandscape = maxWidth > maxHeight
         val isImeOpen = WindowInsets.ime.getBottom(density) > 0
         val railImeHideFraction by animateFloatAsState(
@@ -364,11 +379,21 @@ fun MorphingDock(
         val edgeRestoreThresholdPx = with(density) { 52.dp.toPx() }
         val railCollapseThresholdPx = with(density) { 44.dp.toPx() }
 
-        val maxPanelWidth = if (isLandscape) {
-            (maxWidth - 96.dp).coerceIn(320.dp, 620.dp)
-        } else {
-            (maxWidth - 20.dp).coerceAtMost(580.dp)
+        val tabletEdgeMarginDp = 22.dp
+        val tabletEdgeMarginPx = with(density) { tabletEdgeMarginDp.toPx() }
+        val tabletHomeBottomPadDp = if (isTablet && isLandscape) 34.dp else 10.dp
+
+        val maxPanelWidth = when {
+            isTablet && visualState == DockVisualState.BAR && !isLandscape ->
+                (maxWidth * 0.56f).coerceIn(300.dp, 392.dp)
+            isTablet && mode.isExpanded ->
+                448.dp.coerceAtMost(maxWidth - 44.dp)
+            isLandscape ->
+                (maxWidth - 96.dp).coerceIn(320.dp, 620.dp)
+            else ->
+                (maxWidth - 20.dp).coerceAtMost(580.dp)
         }
+        val maxPanelWidthPx = with(density) { maxPanelWidth.toPx() }
         val maxPanelHeight = (maxHeight - if (isLandscape) 12.dp else 24.dp).coerceAtLeast(220.dp)
 
         val menuDesiredHeight = (if (activeTab.isHome) 406.dp else 564.dp)
@@ -377,9 +402,14 @@ fun MorphingDock(
         val libraryDesiredHeight = maxPanelHeight.coerceAtMost(470.dp)
         val downloadsDesiredHeight = maxPanelHeight.coerceAtMost(460.dp)
 
+        val homePlusWidthPx = with(density) { 88.dp.toPx() }
         val targetRestX = when {
             visualState == DockVisualState.BAR && isLandscape ->
                 maxWidthPx / 2f - railWPx / 2f - railMarginPx
+            visualState == DockVisualState.BAR && isTablet ->
+                maxWidthPx / 2f - maxPanelWidthPx / 2f - tabletEdgeMarginPx
+            visualState == DockVisualState.HOME_PLUS && isTablet ->
+                maxWidthPx / 2f - homePlusWidthPx / 2f - tabletEdgeMarginPx
             visualState == DockVisualState.ORB -> {
                 val minCx = orbPx / 2f + sideMarginPx
                 val maxCx = (maxWidthPx - orbPx / 2f - sideMarginPx).coerceAtLeast(minCx)
@@ -389,6 +419,8 @@ fun MorphingDock(
             visualState == DockVisualState.EDGE_LEFT -> edgeWPx / 2f - maxWidthPx / 2f
             visualState == DockVisualState.EDGE_RIGHT -> maxWidthPx / 2f - edgeWPx / 2f
             visualState == DockVisualState.EDGE_TOP -> 0f
+            isTablet && mode.isExpanded ->
+                maxWidthPx / 2f - maxPanelWidthPx / 2f - tabletEdgeMarginPx
             isLandscape && mode.isExpanded -> 0f
             else -> 0f
         }
@@ -405,6 +437,8 @@ fun MorphingDock(
         val targetRestY = when {
             visualState == DockVisualState.BAR && isLandscape ->
                 -(maxHeightPx - railHPx) / 2f
+            visualState == DockVisualState.HOME_PLUS && isTablet ->
+                -with(density) { (tabletHomeBottomPadDp + 66.dp).toPx() }
             isLandscape && mode.isExpanded ->
                 -(maxHeightPx - activeExpandedHPx) / 2f
             visualState == DockVisualState.ORB -> {
@@ -951,6 +985,9 @@ fun MorphingDock(
                                 onUrlBarClick = { onOpenSearch(true) },
                                 onTabsClick = onToggleTabs,
                                 onMenuClick = onOpenMenu,
+                                onMenuQuickSwipeStart = onMenuQuickSwipeStart,
+                                onMenuQuickSwipeMove = onMenuQuickSwipeMove,
+                                onMenuQuickSwipeEnd = onMenuQuickSwipeEnd,
                             )
                         } else {
                             BrowserDockBarContent(
@@ -978,6 +1015,10 @@ fun MorphingDock(
                                 onUrlBarClick = { onOpenSearch(true) },
                                 onTabsClick = onToggleTabs,
                                 onMenuClick = onOpenMenu,
+                                onMenuQuickSwipeStart = onMenuQuickSwipeStart,
+                                onMenuQuickSwipeMove = onMenuQuickSwipeMove,
+                                onMenuQuickSwipeEnd = onMenuQuickSwipeEnd,
+                                siteAccentColor = siteAccentColor,
                             )
                         }
                     }
@@ -1088,6 +1129,14 @@ fun MorphingDock(
                             blockedAdsCount = blockedAdsCount,
                             onUpdateSitePolicy = onUpdateSitePolicy,
                             onResetSitePolicy = onResetSitePolicy,
+                            clippingsCount = state.clippings.size,
+                            canSplitScreen = state.tabs.size >= 2,
+                            onOpenReaderMode = onOpenReaderMode,
+                            onOpenClippings = onOpenClippings,
+                            onQuickClip = onQuickClip,
+                            onOpenSplitScreen = onOpenSplitScreen,
+                            onOpenFloatingWindows = if (isTablet) onOpenFloatingWindows else null,
+                            onOpenPageImages = onOpenPageImages,
                         )
                     }
                 }
@@ -1099,15 +1148,19 @@ fun MorphingDock(
         // мгновенно перетекает в перетаскивание кружка без отрыва пальца!
         if ((visualState == DockVisualState.BAR && !isLandscape) || isContinuousOrbDrag) {
             val pillHitHeightDp = 52.dp
-            val boxLeftPx = (maxWidthPx - with(density) { maxPanelWidth.toPx() }) / 2f +
-                with(density) { 58.dp.toPx() }
+            val boxLeftPx = if (isTablet) {
+                (maxWidthPx - maxPanelWidthPx - tabletEdgeMarginPx) + with(density) { 58.dp.toPx() }
+            } else {
+                (maxWidthPx - maxPanelWidthPx) / 2f + with(density) { 58.dp.toPx() }
+            }
             val boxTopPx = maxHeightPx - with(density) { 4.dp.toPx() + pillHitHeightDp.toPx() }
             val currentBoxLeftPx by rememberUpdatedState(boxLeftPx)
             val currentBoxTopPx by rememberUpdatedState(boxTopPx)
 
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(if (isTablet) Alignment.BottomEnd else Alignment.BottomCenter)
+                    .padding(end = if (isTablet) tabletEdgeMarginDp else 0.dp)
                     .width(maxPanelWidth)
                     .padding(start = 58.dp, end = 110.dp, bottom = 4.dp)
                     .height(pillHitHeightDp)
@@ -1378,6 +1431,40 @@ fun MorphingDock(
             )
         }
 
+        // Левые элементы навигации на планшетах (удобно под левый большой палец)
+        if (isTablet && visualState == DockVisualState.BAR) {
+            if (isLandscape) {
+                TabletLeftEdgeNavRail(
+                    tab = activeTab,
+                    hapticsEnabled = hapticsEnabled,
+                    onBack = onBack,
+                    onForward = onForward,
+                    onReloadOrStop = onReloadOrStop,
+                    onHome = onHome,
+                    onOpenSettings = onOpenSettings,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 10.dp)
+                        .graphicsLayer {
+                            translationX = -railImeHideFraction * (railWPx + railMarginPx * 2f)
+                            alpha = (1f - railImeHideFraction).coerceIn(0f, 1f)
+                        },
+                )
+            } else {
+                TabletLeftEdgeNavBar(
+                    tab = activeTab,
+                    hapticsEnabled = hapticsEnabled,
+                    onBack = onBack,
+                    onForward = onForward,
+                    onReloadOrStop = onReloadOrStop,
+                    onHome = onHome,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = tabletEdgeMarginDp),
+                )
+            }
+        }
+
         // Левая персонализируемая кнопка главного экрана (по умолчанию — Настройки)
         HomeSideShortcutButton(
             visible = visualState == DockVisualState.HOME_PLUS,
@@ -1393,7 +1480,10 @@ fun MorphingDock(
             alignment = Alignment.BottomStart,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 18.dp),
+                .padding(
+                    start = if (isTablet) tabletEdgeMarginDp else 18.dp,
+                    bottom = if (isTablet) tabletHomeBottomPadDp else 0.dp,
+                ),
             testTag = "home_left_shortcut_button",
             onPositioned = { bounds ->
                 val center = bounds.center
@@ -1463,7 +1553,10 @@ fun MorphingDock(
             alignment = Alignment.BottomEnd,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp),
+                .padding(
+                    end = if (isTablet) tabletEdgeMarginDp else 18.dp,
+                    bottom = if (isTablet) tabletHomeBottomPadDp else 0.dp,
+                ),
             testTag = "home_right_shortcut_button",
             onPositioned = { bounds ->
                 val center = bounds.center

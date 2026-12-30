@@ -57,6 +57,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.R
 import com.example.core.blur.NaturalBlurDefaults
 import com.example.core.blur.NaturalBlurElevation
@@ -244,23 +247,31 @@ fun UndoClosedTabBanner(
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isDark = NaturalBlurDefaults.isSurfaceDark()
     var nowNanos by remember(closedTab?.token) { mutableLongStateOf(0L) }
     var startNanos by remember(closedTab?.token) { mutableLongStateOf(0L) }
+    val totalSec = (closedTab?.durationSeconds ?: ConstellationCountdownSchema.DEFAULT_DURATION_SECONDS).toFloat()
 
-    LaunchedEffect(closedTab?.token) {
+    LaunchedEffect(closedTab?.token, lifecycleOwner) {
         if (closedTab == null) return@LaunchedEffect
+        val totalNanos = (totalSec * 1_000_000_000f).toLong()
         startNanos = 0L
         nowNanos = 0L
-        while (true) {
-            withFrameNanos { frame ->
-                if (startNanos == 0L) startNanos = frame
-                nowNanos = frame
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                var finished = false
+                withFrameNanos { frame ->
+                    if (startNanos == 0L) startNanos = frame
+                    nowNanos = frame
+                    if (nowNanos - startNanos >= totalNanos) {
+                        finished = true
+                    }
+                }
+                if (finished) break
             }
         }
     }
-
-    val totalSec = (closedTab?.durationSeconds ?: ConstellationCountdownSchema.DEFAULT_DURATION_SECONDS).toFloat()
     val elapsedSec = if (startNanos == 0L || nowNanos == 0L) {
         0f
     } else {

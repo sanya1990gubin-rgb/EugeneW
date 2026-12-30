@@ -38,19 +38,24 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.VerticalSplit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -129,6 +134,14 @@ fun MenuPanelContent(
     blockedAdsCount: Int = 0,
     onUpdateSitePolicy: (String, (com.example.core.model.SiteSecurityPolicy) -> com.example.core.model.SiteSecurityPolicy) -> Unit = { _, _ -> },
     onResetSitePolicy: (String) -> Unit = {},
+    clippingsCount: Int = 0,
+    canSplitScreen: Boolean = false,
+    onOpenReaderMode: () -> Unit = {},
+    onOpenClippings: () -> Unit = {},
+    onQuickClip: () -> Unit = {},
+    onOpenSplitScreen: () -> Unit = {},
+    onOpenFloatingWindows: (() -> Unit)? = null,
+    onOpenPageImages: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -328,18 +341,34 @@ fun MenuPanelContent(
                 }
 
                 MenuWaveRevealRow(bottomOrder = toolsWave, animationsEnabled = animationsEnabled) {
-                    DockMenuCompactActionPill(
-                        icon = Icons.Rounded.Group,
-                        label = stringResource(R.string.groups_title),
-                        onClick = {
-                            tick()
-                            onOpenGroups()
-                            onDismiss()
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("menu_groups_tile"),
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DockMenuCompactActionPill(
+                            icon = Icons.Rounded.Bookmarks,
+                            label = if (clippingsCount > 0) "Полка · $clippingsCount" else "Полка",
+                            onClick = {
+                                tick()
+                                onOpenClippings()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_clippings_tile"),
+                        )
+                        DockMenuCompactActionPill(
+                            icon = Icons.Rounded.Group,
+                            label = stringResource(R.string.groups_title),
+                            onClick = {
+                                tick()
+                                onOpenGroups()
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_groups_tile"),
+                        )
+                    }
                 }
             }
         }
@@ -385,6 +414,86 @@ fun MenuPanelContent(
                                     onDismiss()
                                 },
                                 modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    MenuWaveRevealRow(bottomOrder = pageModeWave, animationsEnabled = animationsEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DockMenuCompactActionPill(
+                                icon = Icons.Rounded.MenuBook,
+                                label = "Чтение",
+                                onClick = {
+                                    tick()
+                                    onOpenReaderMode()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("menu_reader_mode_tile"),
+                            )
+                            DockMenuCompactActionPill(
+                                icon = Icons.Rounded.ContentCut,
+                                label = "На полку",
+                                onClick = {
+                                    tick()
+                                    onQuickClip()
+                                    onDismiss()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("menu_quick_clip_tile"),
+                            )
+                        }
+                    }
+
+                    MenuWaveRevealRow(bottomOrder = pageShareWave, animationsEnabled = animationsEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DockMenuCompactActionPill(
+                                icon = Icons.Rounded.PhotoLibrary,
+                                label = "Все фото",
+                                onClick = {
+                                    tick()
+                                    onOpenPageImages()
+                                    onDismiss()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("menu_page_images_tile"),
+                            )
+                            DockMenuCompactActionPill(
+                                icon = Icons.Rounded.VerticalSplit,
+                                label = "Две вкладки",
+                                onClick = {
+                                    tick()
+                                    onOpenSplitScreen()
+                                    onDismiss()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("menu_split_screen_tile"),
+                            )
+                        }
+                    }
+
+                    if (onOpenFloatingWindows != null) {
+                        MenuWaveRevealRow(bottomOrder = pageShareWave, animationsEnabled = animationsEnabled) {
+                            DockMenuCompactActionPill(
+                                icon = Icons.Rounded.DesktopWindows,
+                                label = "Плавающие окна",
+                                onClick = {
+                                    tick()
+                                    onOpenFloatingWindows()
+                                    onDismiss()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("menu_floating_windows_tile"),
                             )
                         }
                     }

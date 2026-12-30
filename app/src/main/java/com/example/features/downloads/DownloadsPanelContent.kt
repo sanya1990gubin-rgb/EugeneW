@@ -1,8 +1,5 @@
 package com.example.features.downloads
 
-import android.app.DownloadManager
-import android.content.Context
-import android.content.Intent
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -113,7 +110,7 @@ fun DownloadsPanelContent(
             IconButton(
                 onClick = {
                     if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    openSystemDownloads(context)
+                    openSystemDownloadsExplorer(context)
                 },
                 interactionSource = openFolderInteraction,
                 modifier = Modifier
@@ -330,7 +327,13 @@ fun DownloadsPanelContent(
                                     indication = null,
                                     onClick = {
                                         if (hapticsEnabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        openDownloadedItem(context, item.systemDownloadId, item.mimeType)
+                                        openDownloadedFile(
+                                            context = context,
+                                            systemDownloadId = item.systemDownloadId,
+                                            fileName = item.fileName,
+                                            mimeType = item.mimeType,
+                                            progressState = progressState,
+                                        )
                                     },
                                 )
                                 .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
@@ -501,34 +504,5 @@ fun DownloadsPanelContent(
                 }
             }
         }
-    }
-}
-
-private fun openDownloadedItem(context: Context, systemDownloadId: Long, mimeType: String) {
-    if (systemDownloadId > 0L) {
-        try {
-            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-            val uri = dm?.getUriForDownloadedFile(systemDownloadId)
-            if (uri != null) {
-                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, mimeType.ifBlank { "*/*" })
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(viewIntent)
-                return
-            }
-        } catch (_: Exception) {
-        }
-    }
-    openSystemDownloads(context)
-}
-
-private fun openSystemDownloads(context: Context) {
-    try {
-        val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    } catch (_: Exception) {
     }
 }

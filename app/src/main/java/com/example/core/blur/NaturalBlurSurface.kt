@@ -18,10 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -48,24 +45,23 @@ import kotlin.math.roundToInt
 /**
  * ЕДИНЫЙ МОДУЛЬ НАТУРАЛЬНОГО БЛЮРА ДЛЯ ВСЕГО ИНТЕРФЕЙСА EugeneW brauzer.
  *
- * Все подложки, пилюли, панель поиска, тулбар, вкладки и меню используют только
- * этот файл. Никакого эффекта стекла, бликов, обводок или градиентов — только
- * чистый нативный Gaussian Blur и спокойная матовая тональная поверхность M3.
- *
- * Для стабильных 120 Гц размытый фон записывается ОДИН раз на кадр в уменьшенный
- * общий буфер (1/4 разрешения = в 16 раз меньше пикселей для Gaussian Blur),
- * а все плавающие пилюли просто читают этот готовый буфер без повторных RenderEffect-проходов.
+ * Гарантирует видимый мягкий Gaussian Blur на ВСЕХ меню, панелях и кнопках:
+ * - На главном экране фон записывается 1 раз и размывается в 0.5x буфер (4× меньше пикселей)
+ *   с корректным порядком модификаторов: внешний `graphicsLayer { renderEffect }` всегда
+ *   размывает записанный слой при открытии/вытягивании любой шторки.
+ * - На сайтах (WebView) все плавающие подложки и меню используют нативный `RenderEffect`
+ *   поверх компактного `ARGB_8888` снапшота напрямую в `graphicsLayer` (без мутации слоя в draw).
  */
-private const val BACKDROP_BLUR_DOWNSCALE = 0.25f
+private const val BACKDROP_BLUR_DOWNSCALE = 0.5f
 
 @Immutable
 data class NaturalBlurSpec(
-    val blurRadius: Dp = 14.dp,
-    val surfaceBlurRadius: Dp = 16.dp,
-    val lightSurfaceAlpha: Float = 0.80f,
-    val darkSurfaceAlpha: Float = 0.76f,
-    val lightNestedSurfaceAlpha: Float = 0.88f,
-    val darkNestedSurfaceAlpha: Float = 0.84f,
+    val blurRadius: Dp = 16.dp,
+    val surfaceBlurRadius: Dp = 18.dp,
+    val lightSurfaceAlpha: Float = 0.78f,
+    val darkSurfaceAlpha: Float = 0.74f,
+    val lightNestedSurfaceAlpha: Float = 0.86f,
+    val darkNestedSurfaceAlpha: Float = 0.82f,
     val lightFallbackAlpha: Float = 0.94f,
     val darkFallbackAlpha: Float = 0.92f,
     val lightScrimAlpha: Float = 0.16f,
@@ -147,10 +143,6 @@ object NaturalBlurDefaults {
     }
 }
 
-/**
- * Контекст общего источника размываемого фона без лишних рекомпозиций во время анимаций.
- * Хранит как исходный слой, так и ОДИН общий уменьшенный уже размытый слой для всех пилюль.
- */
 @Stable
 class NaturalBlurBackdropState(
     val layer: GraphicsLayer?,
@@ -159,29 +151,17 @@ class NaturalBlurBackdropState(
     var originInRoot: Offset = Offset.Zero
     var rootSizePx: IntSize = IntSize.Zero
     var hasRecordedFrame: Boolean = false
+    var hasBlurredFrame: Boolean = false
     var isBackdropCaptured: Boolean = false
     var isOverlayBlurActiveProvider: () -> Boolean = { false }
     val isOverlayBlurActive: Boolean
         get() = isOverlayBlurActiveProvider()
-
-    // Переиспользуемый кэш последнего размытого снапшота WebView (для режима открытого сайта)
-    var cachedSnapshotRef: ImageBitmap? = null
-    var cachedSnapshotBlurPx: Int = -1
-    var cachedSnapshotDirty: Boolean = true
 }
 
 val LocalNaturalBlurBackdrop = compositionLocalOf<NaturalBlurBackdropState?> { null }
 val LocalNaturalBlurSpec = compositionLocalOf { NaturalBlurDefaults.Spec }
 val LocalBlurEnabled = compositionLocalOf { true }
 
-/**
- * Корневой контейнер экрана с единым натуральным блюром:
- * 1. Записывает Compose-фон в [GraphicsLayer] (если [captureForPills] = true и API 31+)
- *    и ОДИН раз размывает его в уменьшенный буфер (1/4 разрешения), чтобы все плавающие пилюли
- *    и шторки читали готовый мягкий блюр без дублирования дорогих Gaussian Blur проходов.
- * 2. При открытии панели поиска или шторки плавно размывает весь фон (включая WebView)
- *    с отложенным чтением прогресса (0 рекомпозиций во время перетаскивания и анимаций).
- */
 @Composable
 fun NaturalBlurHost(
     isOverlayActive: Boolean,
@@ -227,6 +207,7 @@ fun NaturalBlurHost(
     backdropState.isBackdropCaptured = canCaptureBackdrop
     if (!canCaptureBackdrop) {
         backdropState.hasRecordedFrame = false
+        backdropState.hasBlurredFrame = false
     }
     backdropState.isOverlayBlurActiveProvider = {
         isOverlayActive || readEffectiveProgress() > 0.02f
@@ -238,19 +219,6 @@ fun NaturalBlurHost(
         NaturalBlurDefaults.createBlurEffectOrNull(overlayBlurPx.toFloat(), blurEnabled)
     }
 
-    // Радиус блюра для 1/4-буфера (в 4 раза меньше в пикселях буфера => визуально идентичен 16.dp!)
-    val downscaledPillBlurPx = with(density) {
-        (spec.surfaceBlurRadius.toPx() * BACKDROP_BLUR_DOWNSCALE).coerceAtLeast(1f)
-    }
-    val memoizedDownscaledPillBlur = remember(downscaledPillBlurPx, blurEnabled) {
-        NaturalBlurDefaults.createBlurEffectOrNull(downscaledPillBlurPx, blurEnabled)
-    }
-    // Держим RenderEffect на отдельном shared blurredBackdropLayer — он обновляется 1 раз за кадр.
-    if (blurredBackdropLayer != null) {
-        blurredBackdropLayer.renderEffect = memoizedDownscaledPillBlur
-        blurredBackdropLayer.clip = true
-    }
-
     val targetScrimAlpha = when {
         !blurEnabled && isDark -> (spec.darkScrimAlpha + 0.14f).coerceAtMost(0.55f)
         !blurEnabled -> (spec.lightScrimAlpha + 0.12f).coerceAtMost(0.32f)
@@ -258,7 +226,6 @@ fun NaturalBlurHost(
         else -> spec.lightScrimAlpha
     }
 
-    // Управляем интерактивностью scrim без чтения непрерывного прогресса в композиции
     val isScrimClickable = isOverlayActive ||
         (externalBlurProgressProvider?.let { false } ?: (externalBlurProgress > 0.25f))
 
@@ -268,6 +235,8 @@ fun NaturalBlurHost(
         LocalBlurEnabled provides blurEnabled,
     ) {
         Box(modifier = modifier.fillMaxSize()) {
+            // КРИТИЧЕСКИ ВАЖНО: graphicsLayer с overlay RenderEffect стоит СНАРУЖИ drawWithContent,
+            // чтобы при открытии/вытягивании любого меню размывался уже записанный кадр целиком.
             val contentModifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coords ->
@@ -281,15 +250,20 @@ fun NaturalBlurHost(
                         }
                     }
                 }
+                .graphicsLayer {
+                    val active = supportsBlur &&
+                        memoizedOverlayBlurEffect != null &&
+                        readEffectiveProgress() > 0.04f
+                    clip = active
+                    renderEffect = if (active) memoizedOverlayBlurEffect else null
+                }
                 .then(
                     if (canCaptureBackdrop && graphicsLayer != null && blurredBackdropLayer != null) {
                         Modifier.drawWithContent {
                             if (size.width > 0f && size.height > 0f) {
-                                // 1) Записываем исходный контент 1 раз
                                 graphicsLayer.record {
                                     this@drawWithContent.drawContent()
                                 }
-                                // 2) Пока оверлей не активен, 1 раз рисуем уменьшенную копию в общий blur-буфер
                                 if (!backdropState.isOverlayBlurActive) {
                                     val scaledW = (size.width * BACKDROP_BLUR_DOWNSCALE)
                                         .roundToInt()
@@ -308,6 +282,7 @@ fun NaturalBlurHost(
                                             drawLayer(graphicsLayer)
                                         }
                                     }
+                                    backdropState.hasBlurredFrame = true
                                 }
                                 backdropState.hasRecordedFrame = true
                                 drawLayer(graphicsLayer)
@@ -319,19 +294,11 @@ fun NaturalBlurHost(
                         Modifier
                     }
                 )
-                .graphicsLayer {
-                    val active = supportsBlur &&
-                        memoizedOverlayBlurEffect != null &&
-                        readEffectiveProgress() > 0.08f
-                    clip = active
-                    renderEffect = if (active) memoizedOverlayBlurEffect else null
-                }
 
             Box(modifier = contentModifier) {
                 content()
             }
 
-            // Scrim с отложенным чтением прогресса в фазе рисования — 0 рекомпозиций при анимации!
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -363,16 +330,6 @@ private class SurfaceOriginHolder {
     var value: Offset = Offset.Zero
 }
 
-private class SnapshotCacheHolder {
-    var bitmap: ImageBitmap? = null
-    var blurPx: Int = -1
-}
-
-/**
- * Единая подложка интерфейса с натуральным блюром.
- * Используется всеми элементами UI (кнопка "+", панель поиска, пилюля поиска, тулбар, шторки).
- * Без эффекта стекла, без рамок, без бликов — только чистый блюр и матовый оттенок.
- */
 @Composable
 fun NaturalBlurSurface(
     modifier: Modifier = Modifier,
@@ -389,13 +346,13 @@ fun NaturalBlurSurface(
     val density = LocalDensity.current
     val isDark = NaturalBlurDefaults.isSurfaceDark()
 
-    // Избегаем двойного RenderEffect-прохода, когда весь фон уже размыт открытым оверлеем
-    // или когда включён режим для слабых устройств (полное отключение блюра).
+    // На главном экране (пока нет полноэкранного блюра оверлея) берём общий записанный слой;
+    // на сайтах (WebView) и для диалогов/меню всегда рисуем нативный RenderEffect поверх snapshotBackdrop.
     val useLiveLayerBlur =
         blurEnabled &&
             elevation == NaturalBlurElevation.Primary &&
             NaturalBlurDefaults.supportsHardwareBlur &&
-            backdropState?.blurredLayer != null &&
+            backdropState?.layer != null &&
             backdropState.isBackdropCaptured &&
             !backdropState.isOverlayBlurActive
 
@@ -407,7 +364,6 @@ fun NaturalBlurSurface(
             snapshotBackdrop != null
 
     val surfaceOrigin = remember { SurfaceOriginHolder() }
-    val snapshotCache = remember { SnapshotCacheHolder() }
 
     val resolvedTint = when {
         tintColor != null -> if (blurEnabled) tintColor else tintColor.copy(alpha = 1f)
@@ -419,18 +375,9 @@ fun NaturalBlurSurface(
         )
     }
 
-    // Для снапшота WebView (уже маленькое изображение ~0.16x–0.24x) блюрим в нативном размере снапшота
-    // и только потом масштабируем — в 16–36 раз быстрее, чем блюр в полном разрешении экрана!
-    val snapshotScaleApprox = if (snapshotBackdrop != null && backdropState != null && backdropState.rootSizePx.width > 0) {
-        (snapshotBackdrop.width.toFloat() / backdropState.rootSizePx.width.toFloat()).coerceIn(0.10f, 0.50f)
-    } else {
-        BACKDROP_BLUR_DOWNSCALE
-    }
-    val snapshotBlurPx = with(density) {
-        (spec.surfaceBlurRadius.toPx() * snapshotScaleApprox).coerceAtLeast(1f)
-    }.roundToInt()
-    val memoizedSnapshotBlurEffect = remember(snapshotBlurPx, blurEnabled) {
-        NaturalBlurDefaults.createBlurEffectOrNull(snapshotBlurPx.toFloat(), blurEnabled)
+    val liveBlurPx = with(density) { spec.surfaceBlurRadius.toPx().coerceAtLeast(1f) }.roundToInt()
+    val memoizedLiveBlurEffect = remember(liveBlurPx, blurEnabled) {
+        NaturalBlurDefaults.createBlurEffectOrNull(liveBlurPx.toFloat(), blurEnabled)
     }
 
     Box(
@@ -446,58 +393,56 @@ fun NaturalBlurSurface(
             .clip(shape),
     ) {
         val sharedBlurredLayer = backdropState?.blurredLayer
-        if (useLiveLayerBlur && sharedBlurredLayer != null) {
-            // 0 собственных RenderEffect-проходов — просто масштабируем общий 1/4-буфер 1:1 под позицию кнопки!
+        val fullLayer = backdropState?.layer
+        if (useLiveLayerBlur && memoizedLiveBlurEffect != null && (sharedBlurredLayer != null || fullLayer != null)) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
+                    .graphicsLayer {
+                        clip = true
+                        renderEffect = memoizedLiveBlurEffect
+                    }
                     .drawWithContent {
                         if (backdropState.hasRecordedFrame && size.width > 0f && size.height > 0f) {
                             val dx = backdropState.originInRoot.x - surfaceOrigin.value.x
                             val dy = backdropState.originInRoot.y - surfaceOrigin.value.y
-                            val upscale = 1f / BACKDROP_BLUR_DOWNSCALE
-                            translate(left = dx, top = dy) {
-                                scale(
-                                    scaleX = upscale,
-                                    scaleY = upscale,
-                                    pivot = Offset.Zero,
-                                ) {
-                                    drawLayer(sharedBlurredLayer)
+                            if (sharedBlurredLayer != null && backdropState.hasBlurredFrame) {
+                                val upscale = 1f / BACKDROP_BLUR_DOWNSCALE
+                                translate(left = dx, top = dy) {
+                                    scale(scaleX = upscale, scaleY = upscale, pivot = Offset.Zero) {
+                                        drawLayer(sharedBlurredLayer)
+                                    }
+                                }
+                            } else if (fullLayer != null) {
+                                translate(left = dx, top = dy) {
+                                    drawLayer(fullLayer)
                                 }
                             }
                         }
                     },
             )
-        } else if (useSnapshotBlur && snapshotBackdrop != null && memoizedSnapshotBlurEffect != null) {
-            val snapshotLayer = rememberGraphicsLayer()
+        } else if (useSnapshotBlur && snapshotBackdrop != null && memoizedLiveBlurEffect != null) {
+            // Прямое размытие компактного ARGB_8888 снапшота в graphicsLayer — надёжно работает на всех GPU
             Box(
                 modifier = Modifier
                     .matchParentSize()
+                    .graphicsLayer {
+                        clip = true
+                        renderEffect = memoizedLiveBlurEffect
+                    }
                     .drawWithContent {
                         val rootW = backdropState?.rootSizePx?.width?.takeIf { it > 0 } ?: size.width.roundToInt()
                         val rootH = backdropState?.rootSizePx?.height?.takeIf { it > 0 } ?: size.height.roundToInt()
-                        val bmpW = snapshotBackdrop.width
-                        val bmpH = snapshotBackdrop.height
-                        if (rootW > 0 && rootH > 0 && bmpW > 0 && bmpH > 0 && size.width > 0f && size.height > 0f) {
-                            if (snapshotCache.bitmap !== snapshotBackdrop || snapshotCache.blurPx != snapshotBlurPx) {
-                                snapshotLayer.renderEffect = memoizedSnapshotBlurEffect
-                                snapshotLayer.clip = true
-                                snapshotLayer.record(size = IntSize(bmpW, bmpH)) {
-                                    drawImage(image = snapshotBackdrop)
-                                }
-                                snapshotCache.bitmap = snapshotBackdrop
-                                snapshotCache.blurPx = snapshotBlurPx
-                            }
+                        if (rootW > 0 && rootH > 0 && size.width > 0f && size.height > 0f) {
                             val originX = backdropState?.originInRoot?.x ?: 0f
                             val originY = backdropState?.originInRoot?.y ?: 0f
                             val dx = originX - surfaceOrigin.value.x
                             val dy = originY - surfaceOrigin.value.y
-                            val sx = rootW.toFloat() / bmpW.toFloat()
-                            val sy = rootH.toFloat() / bmpH.toFloat()
                             translate(left = dx, top = dy) {
-                                scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) {
-                                    drawLayer(snapshotLayer)
-                                }
+                                drawImage(
+                                    image = snapshotBackdrop,
+                                    dstSize = IntSize(rootW, rootH),
+                                )
                             }
                         }
                     },

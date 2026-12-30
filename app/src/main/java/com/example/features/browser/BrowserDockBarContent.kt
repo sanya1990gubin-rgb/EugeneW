@@ -2,6 +2,7 @@ package com.example.features.browser
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -42,14 +44,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -75,6 +80,7 @@ import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurSurface
 import com.example.core.model.BrowserTab
 import com.example.core.motion.ewPressScale
+import com.example.features.dock.menuQuickSwipeOrTapGesture
 import com.example.ui.theme.EwShapes
 import kotlin.math.abs
 
@@ -236,12 +242,16 @@ fun BrowserDockBarContent(
     onUrlBarClick: () -> Unit,
     onTabsClick: () -> Unit,
     onMenuClick: () -> Unit,
+    onMenuQuickSwipeStart: (Offset) -> Unit = {},
+    onMenuQuickSwipeMove: (Offset) -> Unit = {},
+    onMenuQuickSwipeEnd: (Offset, Boolean) -> Unit = { _, _ -> },
+    siteAccentColor: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
     val backInteraction = remember { MutableInteractionSource() }
     val tabsInteraction = remember { MutableInteractionSource() }
-    val menuInteraction = remember { MutableInteractionSource() }
+    var isMenuPressed by remember { mutableStateOf(false) }
 
     val currentOnUrlBarClick by rememberUpdatedState(onUrlBarClick)
     val urlPressScale by animateFloatAsState(
@@ -289,22 +299,51 @@ fun BrowserDockBarContent(
             )
         }
 
-        // Центральная пилюля адреса сайта: нажатие — поиск, удержание 1 сек — кружок поиска
+        // Центральная пилюля адреса сайта: мягко перетекает в цвет открытой страницы (#8)
         val isDark = NaturalBlurDefaults.isSurfaceDark()
         val hasBarBlur = LocalBlurEnabled.current && NaturalBlurDefaults.supportsHardwareBlur
-        val urlPillTint = if (hasBarBlur) {
+        val basePillTint = if (hasBarBlur) {
             MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = if (isDark) 0.18f else 0.24f)
         } else {
-            null
+            MaterialTheme.colorScheme.surfaceContainerLowest
         }
+        val targetPillTint = if (siteAccentColor != null) {
+            androidx.compose.ui.graphics.lerp(
+                basePillTint,
+                siteAccentColor.copy(alpha = if (isDark) 0.30f else 0.22f),
+                0.72f,
+            )
+        } else {
+            basePillTint
+        }
+        val animatedUrlPillTint by animateColorAsState(
+            targetValue = targetPillTint,
+            animationSpec = com.example.core.motion.EwMotion.enterTween(360),
+            label = "url_pill_site_tint",
+        )
+        val animatedPillBorderColor by animateColorAsState(
+            targetValue = siteAccentColor?.copy(alpha = if (isDark) 0.50f else 0.38f) ?: Color.Transparent,
+            animationSpec = com.example.core.motion.EwMotion.enterTween(360),
+            label = "url_pill_site_border",
+        )
+        val animatedSecurityTint by animateColorAsState(
+            targetValue = siteAccentColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+            animationSpec = com.example.core.motion.EwMotion.enterTween(360),
+            label = "url_security_site_tint",
+        )
         NaturalBlurSurface(
             shape = EwShapes.Pill,
             elevation = NaturalBlurElevation.Nested,
-            tintColor = urlPillTint,
+            tintColor = if (hasBarBlur || siteAccentColor != null) animatedUrlPillTint else null,
             modifier = Modifier
                 .weight(1f)
                 .height(48.dp)
                 .minimumInteractiveComponentSize()
+                .border(
+                    width = if (siteAccentColor != null) 1.dp else 0.dp,
+                    color = animatedPillBorderColor,
+                    shape = EwShapes.Pill,
+                )
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
                         onUrlPillBoundsChanged(coords.boundsInRoot())
@@ -356,7 +395,7 @@ fun BrowserDockBarContent(
                             } else {
                                 stringResource(R.string.insecure_connection_cd)
                             },
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = animatedSecurityTint,
                             modifier = Modifier.size(14.dp),
                         )
                     }
@@ -470,13 +509,14 @@ fun BrowserDockBarContent(
         } else {
             menuCd
         }
-        IconButton(
-            onClick = {
-                tick()
-                onMenuClick()
-            },
-            interactionSource = menuInteraction,
+        val menuPressScale by animateFloatAsState(
+            targetValue = if (isMenuPressed) 0.85f else 1f,
+            animationSpec = com.example.core.motion.EwMotion.TactilePressSpring,
+            label = "menu_press_scale",
+        )
+        Box(
             modifier = Modifier
+                .size(48.dp)
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
                         onMenuButtonPositioned(coords.boundsInRoot().center)
@@ -485,11 +525,29 @@ fun BrowserDockBarContent(
                 .graphicsLayer {
                     translationX = menuImpactOffset.x
                     translationY = menuImpactOffset.y
-                    scaleX = menuImpactScale
-                    scaleY = menuImpactScale
+                    scaleX = menuImpactScale * menuPressScale
+                    scaleY = menuImpactScale * menuPressScale
                 }
-                .ewPressScale(menuInteraction, pressedScale = 0.85f)
+                .clip(CircleShape)
+                .menuQuickSwipeOrTapGesture(
+                    hapticsEnabled = hapticsEnabled,
+                    isLandscape = false,
+                    onTap = onMenuClick,
+                    onQuickSwipeStart = onMenuQuickSwipeStart,
+                    onQuickSwipeMove = onMenuQuickSwipeMove,
+                    onQuickSwipeEnd = onMenuQuickSwipeEnd,
+                    onPressedChange = { isMenuPressed = it },
+                )
+                .semantics {
+                    contentDescription = effectiveMenuCd
+                    role = Role.Button
+                    onClick {
+                        onMenuClick()
+                        true
+                    }
+                }
                 .testTag("browser_menu_button"),
+            contentAlignment = Alignment.Center,
         ) {
             MenuDownloadMorphIcon(
                 hasActiveDownloads = hasActiveDownloads,

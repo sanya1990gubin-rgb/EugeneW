@@ -11,6 +11,7 @@ import com.example.core.model.ActiveSheet
 import com.example.core.model.BrowserSettings
 import com.example.core.model.BrowserTab
 import com.example.core.model.BrowserUiState
+import com.example.core.model.ClippingItem
 import com.example.core.model.LibrarySection
 import com.example.core.model.PendingDownloadRequest
 import com.example.core.model.PendingExternalIntentRequest
@@ -20,10 +21,12 @@ import com.example.core.model.SearchEngine
 import com.example.core.model.SitePermissionRequest
 import com.example.core.model.SitePermissionType
 import com.example.core.model.SiteSecurityPolicy
+import com.example.core.model.SplitScreenState
 import com.example.core.model.ThemeMode
 import com.example.core.model.TranslateLanguage
 import com.example.core.model.TutorialStep
 import com.example.core.model.UrlResolver
+import com.example.core.ui.SiteThemeExtractor
 import com.example.engine.BrowserEngineCallbacks
 import com.example.engine.EngineCommand
 import kotlinx.coroutines.Job
@@ -105,6 +108,11 @@ class BrowserViewModel(
         viewModelScope.launch {
             preferences.sitePolicies.collect { policies ->
                 _uiState.update { it.copy(sitePolicies = policies) }
+            }
+        }
+        viewModelScope.launch {
+            preferences.clippings.collect { items ->
+                _uiState.update { it.copy(clippings = items) }
             }
         }
     }
@@ -559,6 +567,123 @@ class BrowserViewModel(
         viewModelScope.launch { repository.clearDownloads() }
     }
 
+    fun openUrlInNewTab(url: String) {
+        submitSearch(rawInput = url, openInNewTab = true)
+    }
+
+    fun addClipping(text: String = "", imageUrl: String = "", sourceUrl: String = "") {
+        val cleanText = text.trim()
+        val cleanImg = imageUrl.trim()
+        if (cleanText.isEmpty() && cleanImg.isEmpty()) return
+        val domain = try {
+            (Uri.parse(sourceUrl).host ?: sourceUrl).removePrefix("www.")
+        } catch (_: Exception) {
+            ""
+        }
+        preferences.addClipping(
+            ClippingItem(
+                text = cleanText,
+                imageUrl = cleanImg,
+                sourceUrl = sourceUrl.trim(),
+                sourceDomain = domain,
+            ),
+        )
+    }
+
+    fun deleteClipping(id: String) {
+        preferences.deleteClipping(id)
+    }
+
+    fun clearClippings() {
+        preferences.clearClippings()
+    }
+
+    fun openSplitScreen(secondaryTabId: String) {
+        _uiState.update { state ->
+            val targetId = if (secondaryTabId == state.activeTabId) {
+                state.tabs.firstOrNull { it.id != state.activeTabId }?.id ?: return@update state
+            } else {
+                secondaryTabId
+            }
+            if (state.tabs.none { it.id == targetId }) return@update state
+            state.copy(
+                splitScreen = SplitScreenState(secondaryTabId = targetId, ratio = 0.5f),
+                activeSheet = ActiveSheet.NONE,
+                isSearchExpanded = false,
+            )
+        }
+    }
+
+    /**
+     * Открывает режим двух окон: сверху всегда появляется полноценный главный экран
+     * (если уже есть вкладка «Главная» — используем её, иначе создаём новую),
+     * а снизу остаётся текущая открытая страница.
+     */
+    fun createHomeTabForWindow(): String {
+        val homeTab = BrowserTab(title = "", url = "")
+        _uiState.update { state ->
+            state.copy(tabs = state.tabs + homeTab)
+        }
+        persistSession()
+        return homeTab.id
+    }
+
+    fun openSplitScreenWithHomeOrOther() {
+        _uiState.update { state ->
+            val currentTab = state.tabs.firstOrNull { it.id == state.activeTabId } ?: state.tabs.firstOrNull() ?: return@update state
+            val currentId = currentTab.id
+            val existingHome = state.tabs.firstOrNull { it.id != currentId && it.isHome }
+            if (existingHome != null) {
+                state.copy(
+                    activeTabId = existingHome.id,
+                    splitScreen = SplitScreenState(secondaryTabId = currentId, ratio = 0.5f),
+                    activeSheet = ActiveSheet.NONE,
+                    isSearchExpanded = false,
+                )
+            } else {
+                val homeTab = BrowserTab(title = "", url = "")
+                state.copy(
+                    tabs = state.tabs + homeTab,
+                    activeTabId = homeTab.id,
+                    splitScreen = SplitScreenState(secondaryTabId = currentId, ratio = 0.5f),
+                    activeSheet = ActiveSheet.NONE,
+                    isSearchExpanded = false,
+                )
+            }
+        }
+    }
+
+    fun updateSplitRatio(ratio: Float) {
+        _uiState.update { state ->
+            val split = state.splitScreen ?: return@update state
+            state.copy(splitScreen = split.copy(ratio = ratio.coerceIn(0.24f, 0.76f)))
+        }
+    }
+
+    fun swapSplitTabs() {
+        _uiState.update { state ->
+            val split = state.splitScreen ?: return@update state
+            state.copy(
+                activeTabId = split.secondaryTabId,
+                splitScreen = split.copy(secondaryTabId = state.activeTabId, ratio = 1f - split.ratio),
+            )
+        }
+    }
+
+    fun closeSplitScreen() {
+        _uiState.update { it.copy(splitScreen = null) }
+    }
+
+    fun setReaderModeTab(tabId: String?) {
+        _uiState.update { it.copy(readerModeTabId = tabId, activeSheet = ActiveSheet.NONE) }
+    }
+
+    fun updateSiteThemeColor(tabId: String, argb: Long) {
+        updateTab(tabId) {
+            if (it.siteThemeColorArgb == argb) it else it.copy(siteThemeColorArgb = argb)
+        }
+    }
+
     fun openSheet(sheet: ActiveSheet, librarySection: LibrarySection? = null) {
         _uiState.update { state ->
             val nextTutorial = when {
@@ -815,6 +940,16 @@ class BrowserViewModel(
             null
         } ?: return
         _favicons.update { current -> current + (tabId to copy) }
+        val existingColor = _uiState.value.tabs.firstOrNull { it.id == tabId }?.siteThemeColorArgb
+        if (existingColor == null) {
+            SiteThemeExtractor.extractFromFavicon(copy)?.let { colorArgb ->
+                updateSiteThemeColor(tabId, colorArgb)
+            }
+        }
+    }
+
+    override fun onSiteThemeColorChanged(tabId: String, argb: Long) {
+        updateSiteThemeColor(tabId, argb)
     }
 
     override fun onDownloadStarted(

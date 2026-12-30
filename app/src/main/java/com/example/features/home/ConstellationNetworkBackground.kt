@@ -2,6 +2,7 @@ package com.example.features.home
 
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import androidx.compose.foundation.Canvas
@@ -32,6 +33,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -61,6 +63,19 @@ private class ConstellationNode(
     var launchDirX: Float = 0f,
     var launchDirY: Float = 0f,
     var glowCooldown: Float = 0f,
+    // Физика жидкой капли: упругий «хлопок» при отрыве и вытягивание к ближайшему соседу
+    var wobble: Float = 0f,
+    var wobbleVel: Float = 0f,
+    var pullDx: Float = 0f,
+    var pullDy: Float = 0f,
+    var pullWeight: Float = 0f,
+    // 3D-глубина: 0f = дальний слой, 0.5f = средний, 1f = ближний
+    var z: Float = 0.5f,
+    var targetZ: Float = 0.5f,
+    var layerTimer: Float = 8f,
+    // Плавное появление / исчезновение без резкого пропадания точек
+    var lifeScale: Float = 1f,
+    var retiring: Boolean = false,
 )
 
 private class ActiveGlowPointer(
@@ -117,6 +132,11 @@ private class ConstellationDrawCache(
         color = dotArgb
         style = Paint.Style.FILL
     }
+    val bridgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = dotArgb
+        style = Paint.Style.FILL
+    }
+    val bridgePath = Path()
     val pointerShader = RadialGradient(
         0f,
         0f,
@@ -189,6 +209,8 @@ fun ConstellationNetworkBackground(
     modifier: Modifier = Modifier,
     logoCollider: LogoColliderState? = null,
     isPaused: Boolean = false,
+    gyroTiltXProvider: (() -> Float)? = null,
+    gyroTiltYProvider: (() -> Float)? = null,
     onLogoImpact: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
@@ -196,13 +218,15 @@ fun ConstellationNetworkBackground(
     val dotColor = MaterialTheme.colorScheme.onBackground
     val glowAccent = MaterialTheme.colorScheme.primary
 
-    val connectDistPx = with(density) { 122.dp.toPx() }
+    val connectDistPx = with(density) { 126.dp.toPx() }
+    val stickyDistPx = with(density) { 74.dp.toPx() }
+    val maxGyroParallaxPx = with(density) { 18.dp.toPx() }
     val glowRadiusPx = with(density) { 96.dp.toPx() }
     val cutRadiusPx = with(density) { 32.dp.toPx() }
     val cutRadiusSq = cutRadiusPx * cutRadiusPx
     val strokeWidthPx = with(density) { 1.dp.toPx() }
-    val minRadiusPx = with(density) { 2.0.dp.toPx() }
-    val maxRadiusPx = with(density) { 3.5.dp.toPx() }
+    val minRadiusPx = with(density) { 2.4.dp.toPx() }
+    val maxRadiusPx = with(density) { 4.2.dp.toPx() }
     val minBaseSpeedPx = with(density) { 16.dp.toPx() }
     val maxBaseSpeedPx = with(density) { 38.dp.toPx() }
     val maxScatterSpeedPx = with(density) { 420.dp.toPx() }
@@ -217,15 +241,68 @@ fun ConstellationNetworkBackground(
     val nodes = remember { ArrayList<ConstellationNode>(MAX_NODES_CAP) }
     val activePointers = remember { HashMap<PointerId, ActiveGlowPointer>(4) }
     val collapsingGlows = remember { ArrayList<CollapsingGlow>(8) }
-    // Плоский массив временно разорванных пар (без boxing Long и без HashMap-итераторов)
+    // Плоские массивы состояний пар (без boxing и без HashMap-итераторов)
     val severedUntil = remember { FloatArray(MAX_NODES_CAP * MAX_NODES_CAP) }
+    val linkStrength = remember { FloatArray(MAX_NODES_CAP * MAX_NODES_CAP) }
+    val wasBridged = remember { BooleanArray(MAX_NODES_CAP * MAX_NODES_CAP) }
     var baseNodeCap by remember { mutableIntStateOf(64) }
     var fieldSize by remember { mutableStateOf(IntSize.Zero) }
     var frameTick by remember { mutableLongStateOf(0L) }
     val clockState = remember { floatArrayOf(0f) }
 
+    // Плоские буферы слоёв глубины (0 аллокаций на кадр)
+    val layerBuckets = remember { Array(DEPTH_LAYER_COUNT) { IntArray(MAX_NODES_CAP) } }
+    val layerCounts = remember { IntArray(DEPTH_LAYER_COUNT) }
+    val transitionBucket = remember { IntArray(MAX_NODES_CAP) }
+    val smoothedGyro = remember { floatArrayOf(0f, 0f) }
+
     fun clearSevered() {
         java.util.Arrays.fill(severedUntil, 0f)
+        java.util.Arrays.fill(linkStrength, 0f)
+        java.util.Arrays.fill(wasBridged, false)
+    }
+
+    /**
+     * Удаляет точку по индексу и аккуратно сдвигает строки/столбцы парных матриц,
+     * чтобы перемычки остальных точек никогда не перепрыгивали и не пропадали.
+     */
+    fun removeNodeAt(removeIdx: Int) {
+        val oldSize = nodes.size
+        if (removeIdx < 0 || removeIdx >= oldSize) return
+        nodes.removeAt(removeIdx)
+        val newSize = oldSize - 1
+        for (i in 0 until newSize) {
+            val srcI = if (i < removeIdx) i else i + 1
+            val dstRow = i * MAX_NODES_CAP
+            val srcRow = srcI * MAX_NODES_CAP
+            for (j in i + 1 until newSize) {
+                val srcJ = if (j < removeIdx) j else j + 1
+                val dstIdx = dstRow + j
+                val srcIdx = srcRow + srcJ
+                severedUntil[dstIdx] = severedUntil[srcIdx]
+                linkStrength[dstIdx] = linkStrength[srcIdx]
+                wasBridged[dstIdx] = wasBridged[srcIdx]
+            }
+        }
+        // Чистим последний освободившийся столбец/строку
+        val lastRow = newSize * MAX_NODES_CAP
+        for (k in 0..newSize) {
+            severedUntil[k * MAX_NODES_CAP + newSize] = 0f
+            linkStrength[k * MAX_NODES_CAP + newSize] = 0f
+            wasBridged[k * MAX_NODES_CAP + newSize] = false
+            severedUntil[lastRow + k] = 0f
+            linkStrength[lastRow + k] = 0f
+            wasBridged[lastRow + k] = false
+        }
+    }
+
+    fun pickInitialLayer(rng: Random): Int {
+        val r = rng.nextFloat()
+        return when {
+            r < 0.30f -> 0
+            r < 0.74f -> 1
+            else -> 2
+        }
     }
 
     fun spawnRandomNode(
@@ -235,6 +312,8 @@ fun ConstellationNetworkBackground(
     ): ConstellationNode {
         val angle = rng.nextFloat() * (2f * PI.toFloat())
         val speed = minBaseSpeedPx + rng.nextFloat() * (maxBaseSpeedPx - minBaseSpeedPx)
+        val layer = pickInitialLayer(rng)
+        val z = layerCenterZ(layer)
         return ConstellationNode(
             x = rng.nextFloat() * width,
             y = rng.nextFloat() * height,
@@ -243,6 +322,9 @@ fun ConstellationNetworkBackground(
             baseSpeed = speed,
             radius = minRadiusPx + rng.nextFloat() * (maxRadiusPx - minRadiusPx),
             baseAlpha = 0.36f + rng.nextFloat() * 0.42f,
+            z = z,
+            targetZ = z,
+            layerTimer = 5f + rng.nextFloat() * 10f,
         )
     }
 
@@ -355,6 +437,193 @@ fun ConstellationNetworkBackground(
 
                             glow.prevX = glow.x
                             glow.prevY = glow.y
+                        }
+                    }
+
+                    // 1.5. Обновляем 3D-слои глубины, «липкое» притяжение и отрыв капель
+                    val targetGyroX = gyroTiltXProvider?.invoke()?.coerceIn(-1f, 1f) ?: 0f
+                    val targetGyroY = gyroTiltYProvider?.invoke()?.coerceIn(-1f, 1f) ?: 0f
+                    val gyroBlend = (dt * 8.5f).coerceAtMost(1f)
+                    smoothedGyro[0] += (targetGyroX - smoothedGyro[0]) * gyroBlend
+                    smoothedGyro[1] += (targetGyroY - smoothedGyro[1]) * gyroBlend
+                    val gxShift = smoothedGyro[0] * maxGyroParallaxPx
+                    val gyShift = smoothedGyro[1] * maxGyroParallaxPx
+
+                    for (i in 0 until n) {
+                        val node = nodes[i]
+                        node.pullWeight = 0f
+                        // Пружинное затухание «хлопка» капли при отрыве
+                        node.wobbleVel += (-195f * node.wobble - 12.5f * node.wobbleVel) * dt
+                        node.wobble = (node.wobble + node.wobbleVel * dt).coerceIn(-0.24f, 0.36f)
+
+                        // Плавный вход и мягкое сжатие при удалении лишней точки
+                        if (node.retiring) {
+                            node.lifeScale = (node.lifeScale - dt * 1.35f).coerceAtLeast(0f)
+                        } else if (node.lifeScale < 1f) {
+                            node.lifeScale = (node.lifeScale + dt * 2.4f).coerceAtMost(1f)
+                        }
+
+                        // Иногда капля плавно переплывает на соседний слой глубины для эффекта объёма
+                        node.layerTimer -= dt
+                        if (node.layerTimer <= 0f) {
+                            val curLayer = depthToLayerIndex(node.targetZ)
+                            val nextLayer = when (curLayer) {
+                                0 -> 1
+                                2 -> 1
+                                else -> if (rng.nextBoolean()) 2 else 0
+                            }
+                            node.targetZ = layerCenterZ(nextLayer)
+                            node.layerTimer = 6.5f + rng.nextFloat() * 10.5f
+                        }
+                        val zDiff = node.targetZ - node.z
+                        if (abs(zDiff) > 0.002f) {
+                            val zStep = (dt * 0.42f).coerceAtMost(abs(zDiff))
+                            node.z += if (zDiff > 0f) zStep else -zStep
+                        } else {
+                            node.z = node.targetZ
+                        }
+                    }
+
+                    val stickyDistSq = stickyDistPx * stickyDistPx
+                    for (i in 0 until n) {
+                        val a = nodes[i]
+                        val rowOff = i * MAX_NODES_CAP
+                        val ax = a.x + gxShift * depthParallax(a.z)
+                        val ay = a.y + gyShift * depthParallax(a.z)
+                        val rA = a.radius * depthScale(a.z)
+                        for (j in i + 1 until n) {
+                            val b = nodes[j]
+                            val idx = rowOff + j
+                            val depthProx = depthProximityFactor(a.z, b.z)
+                            if (depthProx <= 0.02f) {
+                                if (linkStrength[idx] > 0f) {
+                                    linkStrength[idx] = (linkStrength[idx] - dt * 7.5f).coerceAtLeast(0f)
+                                }
+                                if (wasBridged[idx]) {
+                                    wasBridged[idx] = false
+                                    a.wobbleVel += 2.2f
+                                    b.wobbleVel += 2.2f
+                                }
+                                continue
+                            }
+
+                            val bx = b.x + gxShift * depthParallax(b.z)
+                            val by = b.y + gyShift * depthParallax(b.z)
+                            val dx = bx - ax
+                            if (dx >= connectDistPx || dx <= -connectDistPx) {
+                                if (linkStrength[idx] > 0f) {
+                                    linkStrength[idx] = (linkStrength[idx] - dt * 6.0f).coerceAtLeast(0f)
+                                }
+                                if (wasBridged[idx]) {
+                                    wasBridged[idx] = false
+                                    a.wobbleVel += 2.8f
+                                    b.wobbleVel += 2.8f
+                                }
+                                continue
+                            }
+                            val dy = by - ay
+                            if (dy >= connectDistPx || dy <= -connectDistPx) {
+                                if (linkStrength[idx] > 0f) {
+                                    linkStrength[idx] = (linkStrength[idx] - dt * 6.0f).coerceAtLeast(0f)
+                                }
+                                if (wasBridged[idx]) {
+                                    wasBridged[idx] = false
+                                    a.wobbleVel += 2.8f
+                                    b.wobbleVel += 2.8f
+                                }
+                                continue
+                            }
+                            val distSq = dx * dx + dy * dy
+                            if (distSq >= connectDistSq || distSq < 0.0001f) {
+                                if (linkStrength[idx] > 0f) {
+                                    linkStrength[idx] = (linkStrength[idx] - dt * 6.0f).coerceAtLeast(0f)
+                                }
+                                if (wasBridged[idx]) {
+                                    wasBridged[idx] = false
+                                    a.wobbleVel += 2.8f
+                                    b.wobbleVel += 2.8f
+                                }
+                                continue
+                            }
+
+                            val dist = sqrt(distSq)
+                            val invDist = 1f / dist
+                            val ux = dx * invDist
+                            val uy = dy * invDist
+                            val closeness = (1f - dist * invConnectDist).coerceIn(0f, 1f)
+                            val isSevered = severedUntil[idx] > nowSec
+
+                            if (isSevered) {
+                                if (linkStrength[idx] > 0f) {
+                                    linkStrength[idx] = (linkStrength[idx] - dt * 8.2f).coerceAtLeast(0f)
+                                }
+                                if (wasBridged[idx]) {
+                                    wasBridged[idx] = false
+                                    a.wobbleVel += 4.2f
+                                    b.wobbleVel += 4.2f
+                                }
+                            } else {
+                                val lifeFactor = minOf(a.lifeScale, b.lifeScale)
+                                val targetStr = depthProx * lifeFactor
+                                val curStr = linkStrength[idx]
+                                val nextStr = if (curStr < targetStr) {
+                                    val rampSpeed = if (closeness >= DROPLET_SPLIT_CLOSENESS) 7.5f else 5.0f
+                                    (curStr + dt * rampSpeed).coerceAtMost(targetStr)
+                                } else {
+                                    (curStr - dt * 6.8f).coerceAtLeast(targetStr)
+                                }
+                                linkStrength[idx] = nextStr
+
+                                // Лёгкое «прилипание» капель на одном слое глубины
+                                val rB = b.radius * depthScale(b.z)
+                                val minTouchDist = (rA + rB) * 1.10f
+                                if (a.glowPhase == PHASE_FREE && b.glowPhase == PHASE_FREE && depthProx > 0.45f) {
+                                    if (dist < minTouchDist) {
+                                        val push = (1f - dist / minTouchDist) * 28f * dt * depthProx
+                                        a.vx -= ux * push
+                                        a.vy -= uy * push
+                                        b.vx += ux * push
+                                        b.vy += uy * push
+                                    } else if (distSq < stickyDistSq) {
+                                        val stickyT = (1f - dist / stickyDistPx)
+                                        val cohesion = stickyT * (0.45f + 0.55f * nextStr) * 26f * dt * depthProx
+                                        a.vx += ux * cohesion
+                                        a.vy += uy * cohesion
+                                        b.vx -= ux * cohesion
+                                        b.vy -= uy * cohesion
+                                    }
+                                }
+
+                                val effPull = closeness * nextStr
+                                if (effPull > a.pullWeight) {
+                                    a.pullWeight = effPull
+                                    a.pullDx = ux
+                                    a.pullDy = uy
+                                }
+                                if (effPull > b.pullWeight) {
+                                    b.pullWeight = effPull
+                                    b.pullDx = -ux
+                                    b.pullDy = -uy
+                                }
+
+                                // Момент отрыва капель — мягкий обратный импульс + «хлопок» радиуса
+                                if (closeness * nextStr >= DROPLET_FUSE_CLOSENESS) {
+                                    if (!wasBridged[idx]) {
+                                        a.wobbleVel += 1.6f
+                                        b.wobbleVel += 1.6f
+                                    }
+                                    wasBridged[idx] = true
+                                } else if (wasBridged[idx] && closeness * nextStr < DROPLET_SPLIT_CLOSENESS) {
+                                    wasBridged[idx] = false
+                                    val snapKick = 7.5f
+                                    a.vx -= ux * snapKick
+                                    a.vy -= uy * snapKick
+                                    b.vx += ux * snapKick
+                                    b.vy += uy * snapKick
+                                    a.wobbleVel += 3.6f
+                                    b.wobbleVel += 3.6f
+                                }
+                            }
                         }
                     }
 
@@ -497,8 +766,9 @@ fun ConstellationNetworkBackground(
                             }
                         }
 
-                        node.x += node.vx * dt
-                        node.y += node.vy * dt
+                        val spdDepthScale = depthSpeedScale(node.z)
+                        node.x += node.vx * dt * spdDepthScale
+                        node.y += node.vy * dt * spdDepthScale
 
                         if (colActive) {
                             val hit = resolveLogoCollision(
@@ -584,6 +854,8 @@ fun ConstellationNetworkBackground(
                                 dirX = cos(ang)
                                 dirY = sin(ang)
                             }
+                            val spawnLayer = pickInitialLayer(rng)
+                            val spawnZ = layerCenterZ(spawnLayer)
                             val newNode = ConstellationNode(
                                 x = cg.x.coerceIn(0f, w),
                                 y = cg.y.coerceIn(0f, h),
@@ -594,13 +866,35 @@ fun ConstellationNetworkBackground(
                                 baseAlpha = cg.baseAlpha,
                                 energy = 0.85f,
                                 glowCooldown = 0.4f,
+                                z = spawnZ,
+                                targetZ = spawnZ,
+                                layerTimer = 5f + rng.nextFloat() * 10f,
+                                lifeScale = 0.85f,
                             )
                             nodes.add(newNode)
-                            if (nodes.size > baseNodeCap) {
-                                nodes.removeAt(0)
+                            // Вместо резкого удаления помечаем самую старую активную точку на плавное сжатие
+                            var activeCount = 0
+                            var oldestActiveIdx = -1
+                            for (ni in 0 until nodes.size) {
+                                if (!nodes[ni].retiring) {
+                                    if (oldestActiveIdx == -1) oldestActiveIdx = ni
+                                    activeCount++
+                                }
+                            }
+                            if (activeCount > baseNodeCap && oldestActiveIdx >= 0) {
+                                nodes[oldestActiveIdx].retiring = true
                             }
                         }
                         ci--
+                    }
+
+                    // Аккуратно удаляем только полностью сжавшиеся точки со сдвигом матриц связей
+                    var ri = nodes.size - 1
+                    while (ri >= 0) {
+                        if (nodes[ri].retiring && nodes[ri].lifeScale <= 0.005f) {
+                            removeNodeAt(ri)
+                        }
+                        ri--
                     }
 
                     // Сохраняем invConnectDist от unused warning при будущих оптимизациях
@@ -618,7 +912,22 @@ fun ConstellationNetworkBackground(
             .onSizeChanged { size ->
                 if (size != fieldSize) {
                     fieldSize = size
-                    seedNodes(size.width, size.height)
+                    if (size.width > 0 && size.height > 0) {
+                        if (nodes.isEmpty()) {
+                            seedNodes(size.width, size.height)
+                        } else {
+                            val pad = 18f
+                            val maxX = size.width.toFloat() + pad
+                            val maxY = size.height.toFloat() + pad
+                            for (i in 0 until nodes.size) {
+                                val node = nodes[i]
+                                if (node.x < -pad) node.x = -pad
+                                else if (node.x > maxX) node.x = maxX
+                                if (node.y < -pad) node.y = -pad
+                                else if (node.y > maxY) node.y = maxY
+                            }
+                        }
+                    }
                 }
             }
             .pointerInput(isPaused) {
@@ -669,41 +978,35 @@ fun ConstellationNetworkBackground(
             frameTick
 
             val canvas = drawContext.canvas.nativeCanvas
-            val nowSec = clockState[0]
             val maxDistSq = connectDistPx * connectDistPx
-            val invConnectDist = 1f / connectDistPx
             val n = nodes.size
-            val linePaint = drawCache.linePaint
             val dotPaint = drawCache.dotPaint
+            val bridgePaint = drawCache.bridgePaint
+            val bridgePath = drawCache.bridgePath
+            val gxShift = smoothedGyro[0] * maxGyroParallaxPx
+            val gyShift = smoothedGyro[1] * maxGyroParallaxPx
+            val viewW = size.width
+            val viewH = size.height
 
-            // 1. Тонкие линии между близкими точками (0 аллокаций Offset/Brush!)
+            // Распределяем точки по 3 слоям глубины; переплывающие точки рисуются отдельно с плавным переходом
+            layerCounts[0] = 0
+            layerCounts[1] = 0
+            layerCounts[2] = 0
+            var transitionCount = 0
             for (i in 0 until n) {
-                val a = nodes[i]
-                val ax = a.x
-                val ay = a.y
-                val rowOff = i * MAX_NODES_CAP
-                for (j in i + 1 until n) {
-                    val b = nodes[j]
-                    val dx = b.x - ax
-                    if (dx >= connectDistPx || dx <= -connectDistPx) continue
-                    val dy = b.y - ay
-                    if (dy >= connectDistPx || dy <= -connectDistPx) continue
-                    val distSq = dx * dx + dy * dy
-                    if (distSq >= maxDistSq) continue
-                    if (severedUntil[rowOff + j] > nowSec) continue
-
-                    val closeness = 1f - sqrt(distSq) * invConnectDist
-                    val lineAlpha = closeness * closeness * 0.34f
-                    if (lineAlpha < 0.015f) continue
-
-                    val alphaInt = ((if (lineAlpha > 0.36f) 0.36f else lineAlpha) * 255f).toInt()
-                    linePaint.alpha = alphaInt
-                    linePaint.strokeWidth = strokeWidthPx * (0.7f + 0.45f * closeness)
-                    canvas.drawLine(ax, ay, b.x, b.y, linePaint)
+                val node = nodes[i]
+                if (isNodeSettledOnLayer(node.z, node.targetZ)) {
+                    val l = depthToLayerIndex(node.targetZ)
+                    val idxInLayer = layerCounts[l]
+                    layerBuckets[l][idxInLayer] = i
+                    layerCounts[l] = idxInLayer + 1
+                } else {
+                    transitionBucket[transitionCount] = i
+                    transitionCount++
                 }
             }
 
-            // 2. Мягкое свечение под удерживаемыми пальцами (переиспользуемый RadialGradient + Matrix)
+            // Мягкое свечение под удерживаемыми пальцами (под слоями единой субстанции)
             if (activePointers.isNotEmpty()) {
                 for (glow in activePointers.values) {
                     val r = glowRadiusPx * (0.78f + 0.22f * glow.intensity)
@@ -711,7 +1014,213 @@ fun ConstellationNetworkBackground(
                 }
             }
 
-            // 3. Гаснущие свечения, сжимающиеся в точки
+            // Рисуем 3 объёмных слоя от дальнего к ближнему.
+            // Внутри каждого слоя все перемычки и точки заливаются 100% сплошным цветом (alpha=255)
+            // в один общий saveLayerAlpha: при наложении и слиянии НЕТ швов и отдельных кружков —
+            // они выглядят как одна цельная жидкая субстанция!
+            for (layer in 0 until DEPTH_LAYER_COUNT) {
+                val count = layerCounts[layer]
+                if (count == 0) continue
+                val bucket = layerBuckets[layer]
+                val lZ = layerCenterZ(layer)
+                val pShiftX = gxShift * depthParallax(lZ)
+                val pShiftY = gyShift * depthParallax(lZ)
+                val lAlpha = (layerAlpha(layer) * 255f).toInt().coerceIn(24, 235)
+
+                // Считаем тесные границы слоя (быстрее для GPU) и сначала рисуем мягкие ореолы энергии
+                var minX = Float.MAX_VALUE
+                var minY = Float.MAX_VALUE
+                var maxX = -Float.MAX_VALUE
+                var maxY = -Float.MAX_VALUE
+                for (bi in 0 until count) {
+                    val node = nodes[bucket[bi]]
+                    val nx = node.x + pShiftX
+                    val ny = node.y + pShiftY
+                    val dScale = depthScale(node.z) * node.lifeScale
+                    val r = (node.radius * dScale * (1f + node.energy * 0.42f + node.wobble * 0.30f)).coerceAtLeast(0.1f)
+                    val padR = r * 1.45f + 4f
+                    if (nx - padR < minX) minX = nx - padR
+                    if (ny - padR < minY) minY = ny - padR
+                    if (nx + padR > maxX) maxX = nx + padR
+                    if (ny + padR > maxY) maxY = ny + padR
+                    if (node.energy > 0.12f) {
+                        val softR = r * (2.2f + node.energy * 0.8f)
+                        drawCache.drawRadialGlow(
+                            canvas,
+                            drawCache.nodeGlowShader,
+                            nx,
+                            ny,
+                            softR,
+                            0.20f * node.energy * layerAlpha(layer),
+                        )
+                    }
+                }
+
+                val clL = minX.coerceIn(0f, viewW)
+                val clT = minY.coerceIn(0f, viewH)
+                val clR = maxX.coerceIn(clL + 1f, viewW.coerceAtLeast(clL + 1f))
+                val clB = maxY.coerceIn(clT + 1f, viewH.coerceAtLeast(clT + 1f))
+
+                val saveId = canvas.saveLayerAlpha(clL, clT, clR, clB, lAlpha)
+                bridgePaint.alpha = 255
+                dotPaint.alpha = 255
+
+                // 1) Сплошные жидкие перемычки и втягивающиеся усики внутри этого слоя
+                for (bi in 0 until count) {
+                    val i = bucket[bi]
+                    val a = nodes[i]
+                    val ax = a.x + pShiftX
+                    val ay = a.y + pShiftY
+                    val rA = (a.radius * depthScale(a.z) * a.lifeScale * (1f + a.energy * 0.42f + a.wobble * 0.30f)).coerceAtLeast(0.1f)
+                    for (bj in bi + 1 until count) {
+                        val j = bucket[bj]
+                        val pairIdx = if (i < j) i * MAX_NODES_CAP + j else j * MAX_NODES_CAP + i
+                        val strength = linkStrength[pairIdx]
+                        if (strength <= 0.02f) continue
+
+                        val b = nodes[j]
+                        val bx = b.x + pShiftX
+                        val by = b.y + pShiftY
+                        val dx = bx - ax
+                        if (dx >= connectDistPx || dx <= -connectDistPx) continue
+                        val dy = by - ay
+                        if (dy >= connectDistPx || dy <= -connectDistPx) continue
+                        val distSq = dx * dx + dy * dy
+                        if (distSq >= maxDistSq || distSq < 0.01f) continue
+
+                        val dist = sqrt(distSq)
+                        val rB = (b.radius * depthScale(b.z) * b.lifeScale * (1f + b.energy * 0.42f + b.wobble * 0.30f)).coerceAtLeast(0.1f)
+                        val metrics = computeDropletLinkMetrics(
+                            dist = dist,
+                            radiusA = rA,
+                            radiusB = rB,
+                            connectDist = connectDistPx,
+                            linkStrength = strength,
+                        )
+                        if (metrics.mode == DROPLET_MODE_NONE) continue
+
+                        val invDist = 1f / dist
+                        val ux = dx * invDist
+                        val uy = dy * invDist
+                        val nx = -uy
+                        val ny = ux
+
+                        if (metrics.mode == DROPLET_MODE_BRIDGE) {
+                            val cosA = cos(metrics.baseHalfAngleA)
+                            val sinA = sin(metrics.baseHalfAngleA)
+                            val cosB = cos(metrics.baseHalfAngleB)
+                            val sinB = sin(metrics.baseHalfAngleB)
+
+                            val aTopX = ax + (ux * cosA + nx * sinA) * rA
+                            val aTopY = ay + (uy * cosA + ny * sinA) * rA
+                            val aBotX = ax + (ux * cosA - nx * sinA) * rA
+                            val aBotY = ay + (uy * cosA - ny * sinA) * rA
+
+                            val bTopX = bx + (-ux * cosB + nx * sinB) * rB
+                            val bTopY = by + (-uy * cosB + ny * sinB) * rB
+                            val bBotX = bx + (-ux * cosB - nx * sinB) * rB
+                            val bBotY = by + (-uy * cosB - ny * sinB) * rB
+
+                            val gapMid = (rA + (dist - rA - rB) * 0.5f).coerceIn(0f, dist)
+                            val mx = ax + ux * gapMid
+                            val my = ay + uy * gapMid
+                            val rimHalf = 0.5f * (rA * sinA + rB * sinB)
+                            val ctrlOff = (metrics.waistHalfWidth * 1.48f - 0.48f * rimHalf)
+                                .coerceIn(-rimHalf * 0.12f, rimHalf)
+
+                            bridgePath.rewind()
+                            bridgePath.moveTo(aTopX, aTopY)
+                            bridgePath.quadTo(mx + nx * ctrlOff, my + ny * ctrlOff, bTopX, bTopY)
+                            bridgePath.lineTo(bBotX, bBotY)
+                            bridgePath.quadTo(mx - nx * ctrlOff, my - ny * ctrlOff, aBotX, aBotY)
+                            bridgePath.close()
+                            canvas.drawPath(bridgePath, bridgePaint)
+                        } else if (metrics.tendrilReach > 0.35f) {
+                            val cosT = cos(metrics.baseHalfAngleA)
+                            val sinT = sin(metrics.baseHalfAngleA)
+                            val reach = metrics.tendrilReach
+
+                            val aTopX = ax + (ux * cosT + nx * sinT) * rA
+                            val aTopY = ay + (uy * cosT + ny * sinT) * rA
+                            val aBotX = ax + (ux * cosT - nx * sinT) * rA
+                            val aBotY = ay + (uy * cosT - ny * sinT) * rA
+                            val aTipX = ax + ux * (rA + reach)
+                            val aTipY = ay + uy * (rA + reach)
+                            val aCtrlX = ax + ux * (rA + reach * 0.42f)
+                            val aCtrlY = ay + uy * (rA + reach * 0.42f)
+                            val aPinch = rA * sinT * 0.22f
+
+                            bridgePath.rewind()
+                            bridgePath.moveTo(aTopX, aTopY)
+                            bridgePath.quadTo(aCtrlX + nx * aPinch, aCtrlY + ny * aPinch, aTipX, aTipY)
+                            bridgePath.quadTo(aCtrlX - nx * aPinch, aCtrlY - ny * aPinch, aBotX, aBotY)
+                            bridgePath.close()
+                            canvas.drawPath(bridgePath, bridgePaint)
+
+                            val bTopX = bx + (-ux * cosT + nx * sinT) * rB
+                            val bTopY = by + (-uy * cosT + ny * sinT) * rB
+                            val bBotX = bx + (-ux * cosT - nx * sinT) * rB
+                            val bBotY = by + (-uy * cosT - ny * sinT) * rB
+                            val bTipX = bx - ux * (rB + reach)
+                            val bTipY = by - uy * (rB + reach)
+                            val bCtrlX = bx - ux * (rB + reach * 0.42f)
+                            val bCtrlY = by - uy * (rB + reach * 0.42f)
+                            val bPinch = rB * sinT * 0.22f
+
+                            bridgePath.rewind()
+                            bridgePath.moveTo(bTopX, bTopY)
+                            bridgePath.quadTo(bCtrlX + nx * bPinch, bCtrlY + ny * bPinch, bTipX, bTipY)
+                            bridgePath.quadTo(bCtrlX - nx * bPinch, bCtrlY - ny * bPinch, bBotX, bBotY)
+                            bridgePath.close()
+                            canvas.drawPath(bridgePath, bridgePaint)
+                        }
+                    }
+                }
+
+                // 2) Сплошные капли-точки того же слоя (при наложении сливаются без единого шва!)
+                for (bi in 0 until count) {
+                    val node = nodes[bucket[bi]]
+                    val nx = node.x + pShiftX
+                    val ny = node.y + pShiftY
+                    val r = node.radius * depthScale(node.z) * node.lifeScale * (1f + node.energy * 0.42f + node.wobble * 0.30f)
+                    if (r <= 0.15f) continue
+                    val pw = node.pullWeight
+                    if (pw > 0.08f) {
+                        val stretch = (pw * 0.22f).coerceAtMost(0.22f)
+                        val angleDeg = atan2(node.pullDy, node.pullDx) * 57.29578f
+                        canvas.save()
+                        canvas.translate(nx, ny)
+                        canvas.rotate(angleDeg)
+                        canvas.scale(1f + stretch, 1f - stretch * 0.42f)
+                        canvas.drawCircle(0f, 0f, r, dotPaint)
+                        canvas.restore()
+                    } else {
+                        canvas.drawCircle(nx, ny, r, dotPaint)
+                    }
+                }
+
+                canvas.restoreToCount(saveId)
+            }
+
+            // Капли, плавно переплывающие между слоями глубины
+            for (ti in 0 until transitionCount) {
+                val node = nodes[transitionBucket[ti]]
+                val dPar = depthParallax(node.z)
+                val nx = node.x + gxShift * dPar
+                val ny = node.y + gyShift * dPar
+                val dScale = depthScale(node.z) * node.lifeScale
+                val r = node.radius * dScale * (1f + node.energy * 0.42f + node.wobble * 0.30f)
+                if (r <= 0.15f) continue
+                val alpha = ((depthAlpha(node.z) + node.energy * 0.16f) * node.lifeScale).coerceIn(0f, 0.92f)
+                if (node.energy > 0.12f) {
+                    val softR = r * (2.2f + node.energy * 0.8f)
+                    drawCache.drawRadialGlow(canvas, drawCache.nodeGlowShader, nx, ny, softR, 0.20f * node.energy * node.lifeScale)
+                }
+                dotPaint.alpha = (alpha * 255f).toInt()
+                canvas.drawCircle(nx, ny, r, dotPaint)
+            }
+
+            // Гаснущие свечения, сжимающиеся в точки
             for (k in 0 until collapsingGlows.size) {
                 val cg = collapsingGlows[k]
                 val t = cg.progress.coerceIn(0f, 1f)
@@ -726,20 +1235,6 @@ fun ConstellationNetworkBackground(
                 val coreAlpha = (0.35f + (cg.baseAlpha + 0.25f - 0.35f) * ease).coerceIn(0f, 0.92f)
                 dotPaint.alpha = (coreAlpha * 255f).toInt()
                 canvas.drawCircle(cg.x, cg.y, coreRadius, dotPaint)
-            }
-
-            // 4. Сами летающие точки
-            for (i in 0 until n) {
-                val node = nodes[i]
-                val energy = node.energy
-                val alpha = (node.baseAlpha + energy * 0.36f).coerceIn(0f, 0.95f)
-                val r = node.radius * (1f + energy * 0.42f)
-                if (energy > 0.12f) {
-                    val softR = r * (2.2f + energy * 0.8f)
-                    drawCache.drawRadialGlow(canvas, drawCache.nodeGlowShader, node.x, node.y, softR, 0.20f * energy)
-                }
-                dotPaint.alpha = (alpha * 255f).toInt()
-                canvas.drawCircle(node.x, node.y, r, dotPaint)
             }
         }
     }

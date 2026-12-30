@@ -1,6 +1,7 @@
 package com.example.features.browser
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -29,10 +30,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,8 +58,12 @@ import com.example.engine.EngineCommand
 import com.example.ui.theme.EwShapes
 
 /**
- * Экран активной веб-вкладки на движке Chromium WebView.
- * Нижний док вынесен в единый морфирующийся контейнер [com.example.features.dock.MorphingDock].
+ * Экран активной веб-вкладки на движке Chromium WebView с функциями EugeneW 1.3 «Живой браузер»:
+ * - №2 Две вкладки сразу (SplitScreenContainer)
+ * - №6 Жидкий свайп назад/вперёд от края (LiquidEdgeGestureOverlay)
+ * - №7 Обновление страницы сеткой точек (DotGridPullRefreshOverlay)
+ * - №8 Цвет сайта в полосе прогресса
+ * - №9 Интерактивный офлайн-экран со срастающейся сетью точек (OfflineConstellationScreen)
  */
 @Composable
 fun BrowserScreen(
@@ -63,10 +75,63 @@ fun BrowserScreen(
     onRetry: () -> Unit,
     sitePolicies: Map<String, com.example.core.model.SiteSecurityPolicy> = emptyMap(),
     isDockVisible: Boolean = true,
+    siteAccentColor: Color? = null,
+    isOnline: Boolean = true,
+    secondaryTab: BrowserTab? = null,
+    splitRatio: Float = 0.5f,
+    onFocusTab: (String) -> Unit = {},
+    onSplitRatioChange: (Float) -> Unit = {},
+    onSwapSplitTabs: () -> Unit = {},
+    onCloseSplit: () -> Unit = {},
+    onBack: () -> Unit = {},
+    onForward: () -> Unit = {},
+    onDotRefresh: () -> Unit = onRetry,
+    splitTabsCount: Int = 1,
+    onSplitOpenSettings: () -> Unit = {},
+    onSplitOpenSearch: (tabId: String) -> Unit = {},
+    onSplitOpenTabs: () -> Unit = {},
+    snapshotBackdrop: ImageBitmap? = null,
+    isHomePaused: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    androidx.compose.runtime.LaunchedEffect(sitePolicies) {
+    val density = LocalDensity.current
+    val resolvedAccent = siteAccentColor ?: MaterialTheme.colorScheme.primary
+    val animatedAccent by animateColorAsState(
+        targetValue = resolvedAccent,
+        animationSpec = EwMotion.enterTween(360),
+        label = "browser_site_accent",
+    )
+
+    LaunchedEffect(sitePolicies) {
         pool.updateSitePolicies(sitePolicies)
+    }
+
+    // Состояние натяжения сетки точек для pull-to-refresh (#7)
+    var pullDistancePx by remember { mutableFloatStateOf(0f) }
+    val refreshThresholdPx = with(density) { 88.dp.toPx() }
+    val pullFraction = (pullDistancePx / refreshThresholdPx).coerceIn(0f, 1.25f)
+
+    DisposableEffect(pool, settings.dotPullRefreshEnabled, onDotRefresh, refreshThresholdPx) {
+        if (settings.dotPullRefreshEnabled) {
+            pool.setPullRefreshListeners(
+                onDelta = { dy ->
+                    pullDistancePx = (pullDistancePx + dy * 0.62f).coerceIn(0f, refreshThresholdPx * 1.4f)
+                },
+                onRelease = {
+                    val shouldRefresh = pullDistancePx >= refreshThresholdPx
+                    pullDistancePx = 0f
+                    if (shouldRefresh) {
+                        onDotRefresh()
+                    }
+                },
+            )
+        } else {
+            pool.setPullRefreshListeners(null, null)
+            pullDistancePx = 0f
+        }
+        onDispose {
+            pool.setPullRefreshListeners(null, null)
+        }
     }
 
     val animatedProgress by animateFloatAsState(
@@ -81,24 +146,99 @@ fun BrowserScreen(
         label = "browser_progress_height",
     )
 
+    val looksOfflineError = tab.errorMessage != null && (
+        !isOnline ||
+            tab.errorMessage.contains("ERR_INTERNET_DISCONNECTED", ignoreCase = true) ||
+            tab.errorMessage.contains("ERR_NAME_NOT_RESOLVED", ignoreCase = true) ||
+            tab.errorMessage.contains("ERR_NETWORK_CHANGED", ignoreCase = true) ||
+            tab.errorMessage.contains("ERR_ADDRESS_UNREACHABLE", ignoreCase = true)
+        )
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
-        ChromiumWebViewHost(
-            tabId = tab.id,
-            url = tab.url,
-            isDesktopMode = tab.isDesktopMode,
-            settings = settings,
-            pool = pool,
-            pendingCommand = pendingCommand,
-            onCommandHandled = onCommandHandled,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (secondaryTab != null) {
+            SplitScreenContainer(
+                primaryTab = tab,
+                secondaryTab = secondaryTab,
+                activeTabId = tab.id,
+                initialRatio = splitRatio,
+                accentColor = animatedAccent,
+                hapticsEnabled = settings.hapticsEnabled,
+                onRatioCommitted = onSplitRatioChange,
+                onFocusTab = onFocusTab,
+                onSwapTabs = onSwapSplitTabs,
+                onCloseSplit = onCloseSplit,
+                snapshotBackdrop = snapshotBackdrop,
+                modifier = Modifier.fillMaxSize(),
+            ) { paneTab, isFocused ->
+                if (paneTab.isHome) {
+                    SplitHomePane(
+                        tabsCount = splitTabsCount,
+                        showBackgroundDots = settings.backgroundDotsEnabled,
+                        animationsEnabled = settings.animationsEnabled,
+                        gyroPerspectiveEnabled = settings.gyroLogoPerspectiveEnabled,
+                        hapticsEnabled = settings.hapticsEnabled,
+                        onOpenSettings = {
+                            onFocusTab(paneTab.id)
+                            onSplitOpenSettings()
+                        },
+                        onOpenSearch = {
+                            onFocusTab(paneTab.id)
+                            onSplitOpenSearch(paneTab.id)
+                        },
+                        onOpenTabs = {
+                            onFocusTab(paneTab.id)
+                            onSplitOpenTabs()
+                        },
+                        isBackgroundPaused = isHomePaused,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    ChromiumWebViewHost(
+                        tabId = paneTab.id,
+                        url = paneTab.url,
+                        isDesktopMode = paneTab.isDesktopMode,
+                        settings = settings,
+                        pool = pool,
+                        pendingCommand = if (isFocused) pendingCommand else null,
+                        onCommandHandled = { if (isFocused) onCommandHandled() },
+                        pausePreviousOnAttach = false,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        } else {
+            ChromiumWebViewHost(
+                tabId = tab.id,
+                url = tab.url,
+                isDesktopMode = tab.isDesktopMode,
+                settings = settings,
+                pool = pool,
+                pendingCommand = pendingCommand,
+                onCommandHandled = onCommandHandled,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
-        // Минималистичная полоса загрузки сверху с мягким появлением/схлопыванием
+        // №7 Обновление страницы сеткой точек с бегущим импульсом
+        if (settings.dotPullRefreshEnabled && (pullFraction > 0.02f || tab.isLoading)) {
+            DotGridPullRefreshOverlay(
+                pullFraction = pullFraction,
+                isRefreshing = tab.isLoading && pullFraction <= 0.02f,
+                accentColor = animatedAccent,
+                dotColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(104.dp),
+            )
+        }
+
+        // Полоса загрузки сверху с цветом открытого сайта (#8)
         if (progressBarHeight > 0.1.dp) {
             Box(
                 modifier = Modifier
@@ -111,74 +251,98 @@ fun BrowserScreen(
                     modifier = Modifier
                         .fillMaxWidth(animatedProgress)
                         .height(progressBarHeight)
-                        .background(MaterialTheme.colorScheme.primary),
+                        .background(animatedAccent),
                 )
             }
         }
 
-        // Спокойное сообщение об ошибке загрузки страницы или блокировке безопасности
-        AnimatedVisibility(
-            visible = tab.errorMessage != null,
-            enter = fadeIn() + scaleIn(initialScale = 0.92f, animationSpec = EwMotion.SpatialSpringFloat),
-            exit = fadeOut() + scaleOut(targetScale = 0.94f),
-            modifier = Modifier.align(Alignment.Center),
-        ) {
-            val retryInteraction = remember { MutableInteractionSource() }
-            val errorText = tab.errorMessage?.takeIf { it.isNotBlank() && it != "error" }
-                ?: stringResource(R.string.page_load_error)
-            NaturalBlurSurface(
-                shape = EwShapes.Sheet,
-                elevation = NaturalBlurElevation.Primary,
-                modifier = Modifier
-                    .padding(horizontal = 24.dp)
-                    .widthIn(max = 380.dp),
+        // №6 Жидкие капли «назад» / «вперёд» по краям экрана
+        if (settings.edgeGesturesEnabled && secondaryTab == null && isDockVisible) {
+            LiquidEdgeGestureOverlay(
+                canGoBack = tab.canGoBack,
+                canGoForward = tab.canGoForward,
+                enabled = settings.edgeGesturesEnabled,
+                accentColor = animatedAccent,
+                hapticsEnabled = settings.hapticsEnabled,
+                onBack = onBack,
+                onForward = onForward,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // №9 Интерактивный офлайн-экран со срастающейся сетью точек
+        if (looksOfflineError) {
+            OfflineConstellationScreen(
+                domain = tab.displayDomain,
+                isOnline = isOnline,
+                onRetry = onRetry,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            // Спокойное сообщение об ошибке загрузки страницы или блокировке безопасности
+            AnimatedVisibility(
+                visible = tab.errorMessage != null,
+                enter = fadeIn() + scaleIn(initialScale = 0.92f, animationSpec = EwMotion.SpatialSpringFloat),
+                exit = fadeOut() + scaleOut(targetScale = 0.94f),
+                modifier = Modifier.align(Alignment.Center),
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                val retryInteraction = remember { MutableInteractionSource() }
+                val errorText = tab.errorMessage?.takeIf { it.isNotBlank() && it != "error" }
+                    ?: stringResource(R.string.page_load_error)
+                NaturalBlurSurface(
+                    shape = EwShapes.Sheet,
+                    elevation = NaturalBlurElevation.Primary,
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp)
+                        .widthIn(max = 380.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WifiOff,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(32.dp),
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = errorText,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    if (tab.displayDomain.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = tab.displayDomain,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = onRetry,
-                        interactionSource = retryInteraction,
-                        shape = EwShapes.Pill,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        modifier = Modifier
-                            .ewPressScale(retryInteraction, pressedScale = 0.93f)
-                            .testTag("error_retry_button"),
+                    Column(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
+                            imageVector = Icons.Rounded.WifiOff,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(32.dp),
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(text = stringResource(R.string.retry))
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = errorText,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (tab.displayDomain.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = tab.displayDomain,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = onRetry,
+                            interactionSource = retryInteraction,
+                            shape = EwShapes.Pill,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = animatedAccent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .ewPressScale(retryInteraction, pressedScale = 0.93f)
+                                .testTag("error_retry_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(text = stringResource(R.string.retry))
+                        }
                     }
                 }
             }

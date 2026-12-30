@@ -40,6 +40,19 @@ interface BrowserEngineCallbacks {
     fun onExternalIntentRequested(request: PendingExternalIntentRequest) {}
     fun onVisitCommitted(url: String, title: String)
     fun onFaviconReceived(tabId: String, icon: Bitmap) {}
+    fun onSiteThemeColorChanged(tabId: String, argb: Long) {}
+    fun onLinkLongPressed(url: String, screenX: Float, screenY: Float) {}
+    fun onImageLongPressed(imageUrl: String, sourceUrl: String, screenX: Float, screenY: Float) {}
+    fun onImageLongPressedWithLink(
+        imageUrl: String,
+        thumbnailUrl: String?,
+        linkUrl: String?,
+        sourceUrl: String,
+        screenX: Float,
+        screenY: Float,
+    ) {
+        onImageLongPressed(imageUrl, sourceUrl, screenX, screenY)
+    }
     fun onDownloadStarted(
         url: String,
         fileName: String,

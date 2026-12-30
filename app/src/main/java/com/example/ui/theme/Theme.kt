@@ -34,6 +34,8 @@ private val EwDarkColorScheme = darkColorScheme(
     outlineVariant = EwDarkOutlineVariant,
     error = EwDarkError,
     onError = EwDarkOnError,
+    errorContainer = EwDarkErrorContainer,
+    onErrorContainer = EwDarkOnErrorContainer,
 )
 
 private val EwLightColorScheme = lightColorScheme(
@@ -60,6 +62,8 @@ private val EwLightColorScheme = lightColorScheme(
     outlineVariant = EwLightOutlineVariant,
     error = EwLightError,
     onError = EwLightOnError,
+    errorContainer = EwLightErrorContainer,
+    onErrorContainer = EwLightOnErrorContainer,
 )
 
 @Composable

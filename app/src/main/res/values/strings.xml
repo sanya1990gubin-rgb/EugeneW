@@ -288,4 +288,12 @@
     <string name="tab_closed_label">Вкладка закрыта</string>
     <string name="undo_action">Отменить</string>
     <string name="swipe_up_close_hint">Отпустите, чтобы закрыть</string>
+    <string name="download_open_with_title">Открыть с помощью</string>
+    <string name="download_apk_open_in_explorer">Найдите %1$s в проводнике, чтобы установить приложение</string>
+    <string name="download_wait_until_finished">Дождитесь окончания загрузки</string>
+    <string name="download_failed_cannot_open">Файл не загрузился</string>
+    <string name="download_not_found_opening_folder">Файл не найден — открываю папку загрузок</string>
+    <string name="download_no_app_opening_folder">Нет приложения для открытия — открываю загрузки</string>
+    <string name="download_open_explorer_hint">Откройте папку «Загрузки» в проводнике</string>
+    <string name="quick_menu_split_screen">Два окна</string>
 </resources>

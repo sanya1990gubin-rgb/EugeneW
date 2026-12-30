@@ -66,6 +66,7 @@ fun PullMorphSheet(
     sheetScaleMultiplier: Float = 1f,
     ghostIconAlphaOverride: Float? = null,
     alwaysKeepContentMounted: Boolean = false,
+    snapshotBackdrop: androidx.compose.ui.graphics.ImageBitmap? = null,
     content: @Composable BoxScope.(contentEase: Float, panelWidth: Dp) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -89,6 +90,7 @@ fun PullMorphSheet(
 
         val totalWidth = maxWidth
         val totalHeight = maxHeight
+        val isTablet = LocalDeviceLayoutInfo.current.isTablet
         val isLandscape = totalWidth > totalHeight
         val useBottomAnchor = anchorToBottom && !isLandscape
 
@@ -126,10 +128,10 @@ fun PullMorphSheet(
         }
         val maxAllowedHeight = (totalHeight - dockSpaceBelow - if (isLandscape) 12.dp else 14.dp)
             .coerceAtLeast(if (isLandscape) 150.dp else 160.dp)
-        val endWidth = if (isLandscape) {
-            (totalWidth - 96.dp).coerceIn(320.dp, 620.dp)
-        } else {
-            (totalWidth - 20.dp).coerceAtMost(580.dp)
+        val endWidth = when {
+            isTablet -> 460.dp.coerceAtMost(totalWidth - 44.dp)
+            isLandscape -> (totalWidth - 96.dp).coerceIn(320.dp, 620.dp)
+            else -> (totalWidth - 20.dp).coerceAtMost(580.dp)
         }
         val endHeight = desiredHeight.coerceAtMost(maxAllowedHeight)
 
@@ -166,10 +168,17 @@ fun PullMorphSheet(
             }
         }
 
-        val endCenterX = if (isLandscape) {
-            ((totalWidth - 68.dp) / 2).coerceAtLeast(endWidth / 2 + 12.dp)
+        val tabletSideMargin = 22.dp
+        val isOriginOnLeft = if (originButtonCenterInRoot != Offset.Zero) {
+            localStartX < totalWidth / 2
         } else {
-            totalWidth / 2
+            fallbackStartAlignment == Alignment.Start
+        }
+        val endCenterX = when {
+            isTablet && isOriginOnLeft -> endWidth / 2 + tabletSideMargin
+            isTablet -> totalWidth - endWidth / 2 - tabletSideMargin
+            isLandscape -> ((totalWidth - 68.dp) / 2).coerceAtLeast(endWidth / 2 + 12.dp)
+            else -> totalWidth / 2
         }
         val endBottomY = when {
             isLandscape -> (totalHeight + endHeight) / 2
@@ -189,6 +198,7 @@ fun PullMorphSheet(
         NaturalBlurSurface(
             shape = surfaceShape,
             elevation = NaturalBlurElevation.Primary,
+            snapshotBackdrop = snapshotBackdrop,
             modifier = Modifier
                 .offset { IntOffset(curLeftPx.roundToInt(), curTopPx.roundToInt()) }
                 .width(curWidth)

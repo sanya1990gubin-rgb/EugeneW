@@ -108,25 +108,35 @@ fun AnimatedDownloadProgressBar(
         label = "dl_bar_end_color",
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "dl_bar_shimmer_tx")
-    val shimmerPhase by infiniteTransition.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = EwMotion.SmoothWave),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "dl_bar_shimmer_phase",
-    )
-    val wavePhase by infiniteTransition.animateFloat(
-        initialValue = -0.4f,
-        targetValue = 1.2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1450, easing = EwMotion.EmphasizedDecel),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "dl_bar_wave_phase",
-    )
+    val shouldAnimateWave = isRunning || isIndeterminate
+    val shimmerPhase: Float
+    val wavePhase: Float
+    if (shouldAnimateWave) {
+        val infiniteTransition = rememberInfiniteTransition(label = "dl_bar_shimmer_tx")
+        val s by infiniteTransition.animateFloat(
+            initialValue = -0.35f,
+            targetValue = 1.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = EwMotion.SmoothWave),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "dl_bar_shimmer_phase",
+        )
+        val w by infiniteTransition.animateFloat(
+            initialValue = -0.4f,
+            targetValue = 1.2f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1450, easing = EwMotion.EmphasizedDecel),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "dl_bar_wave_phase",
+        )
+        shimmerPhase = s
+        wavePhase = w
+    } else {
+        shimmerPhase = 0f
+        wavePhase = 0f
+    }
 
     Canvas(
         modifier = modifier
@@ -355,25 +365,34 @@ fun DownloadStatusBadge(
         label = "dl_badge_arc",
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "dl_badge_pulse_tx")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.07f,
-        animationSpec = infiniteRepeatable(
-            animation = EwMotion.pulseTween(920),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "dl_badge_pulse",
-    )
-    val spinAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "dl_badge_spin",
-    )
+    val pulseScale: Float
+    val spinAngle: Float
+    if (isRunning) {
+        val infiniteTransition = rememberInfiniteTransition(label = "dl_badge_pulse_tx")
+        val p by infiniteTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.07f,
+            animationSpec = infiniteRepeatable(
+                animation = EwMotion.pulseTween(920),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "dl_badge_pulse",
+        )
+        val a by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "dl_badge_spin",
+        )
+        pulseScale = p
+        spinAngle = a
+    } else {
+        pulseScale = 1f
+        spinAngle = 0f
+    }
 
     Box(
         modifier = modifier

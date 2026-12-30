@@ -1,8 +1,11 @@
 package com.example.core.data
 
 import android.content.Context
+import com.example.core.model.AnimationMode
+import com.example.core.model.DeviceLayoutMode
 import com.example.core.model.BrowserSettings
 import com.example.core.model.BrowserTab
+import com.example.core.model.ClippingItem
 import com.example.core.model.HomeShortcut
 import com.example.core.model.ProxyMode
 import com.example.core.model.SearchEngine
@@ -60,6 +63,9 @@ class BrowserPreferences(context: Context) {
     )
     val defaultBrowserPromptDismissed: StateFlow<Boolean> = _defaultBrowserPromptDismissed.asStateFlow()
 
+    private val _clippings = MutableStateFlow(loadClippings())
+    val clippings: StateFlow<List<ClippingItem>> = _clippings.asStateFlow()
+
     private fun loadSettings(): BrowserSettings = BrowserSettings(
         javaScriptEnabled = prefs.getBoolean(KEY_JS_ENABLED, true),
         saveHistory = prefs.getBoolean(KEY_SAVE_HISTORY, true),
@@ -86,6 +92,13 @@ class BrowserPreferences(context: Context) {
         dockOrbBlurEnabled = prefs.getBoolean(KEY_DOCK_ORB_BLUR, true),
         backgroundDotsEnabled = prefs.getBoolean(KEY_BACKGROUND_DOTS, true),
         animationsEnabled = prefs.getBoolean(KEY_ANIMATIONS_ENABLED, true),
+        animationMode = AnimationMode.fromStorage(prefs.getString(KEY_ANIMATION_MODE, null)),
+        deviceLayoutMode = DeviceLayoutMode.fromStorage(prefs.getString(KEY_DEVICE_LAYOUT_MODE, null)),
+        respectSystemMotion = prefs.getBoolean(KEY_RESPECT_SYSTEM_MOTION, true),
+        siteThemeColorEnabled = prefs.getBoolean(KEY_SITE_THEME_COLOR, true),
+        edgeGesturesEnabled = prefs.getBoolean(KEY_EDGE_GESTURES, true),
+        dotPullRefreshEnabled = prefs.getBoolean(KEY_DOT_PULL_REFRESH, true),
+        linkPeekEnabled = prefs.getBoolean(KEY_LINK_PEEK, true),
         gyroLogoPerspectiveEnabled = prefs.getBoolean(KEY_GYRO_LOGO_PERSPECTIVE, true),
         allowSiteCamera = prefs.getBoolean(KEY_ALLOW_SITE_CAMERA, false),
         allowSiteMic = prefs.getBoolean(KEY_ALLOW_SITE_MIC, false),
@@ -142,6 +155,13 @@ class BrowserPreferences(context: Context) {
             .putBoolean(KEY_DOCK_ORB_BLUR, next.dockOrbBlurEnabled)
             .putBoolean(KEY_BACKGROUND_DOTS, next.backgroundDotsEnabled)
             .putBoolean(KEY_ANIMATIONS_ENABLED, next.animationsEnabled)
+            .putString(KEY_ANIMATION_MODE, next.animationMode.storageValue)
+            .putString(KEY_DEVICE_LAYOUT_MODE, next.deviceLayoutMode.storageValue)
+            .putBoolean(KEY_RESPECT_SYSTEM_MOTION, next.respectSystemMotion)
+            .putBoolean(KEY_SITE_THEME_COLOR, next.siteThemeColorEnabled)
+            .putBoolean(KEY_EDGE_GESTURES, next.edgeGesturesEnabled)
+            .putBoolean(KEY_DOT_PULL_REFRESH, next.dotPullRefreshEnabled)
+            .putBoolean(KEY_LINK_PEEK, next.linkPeekEnabled)
             .putBoolean(KEY_GYRO_LOGO_PERSPECTIVE, next.gyroLogoPerspectiveEnabled)
             .putBoolean(KEY_ALLOW_SITE_CAMERA, next.allowSiteCamera)
             .putBoolean(KEY_ALLOW_SITE_MIC, next.allowSiteMic)
@@ -372,6 +392,65 @@ class BrowserPreferences(context: Context) {
         }
     }
 
+    fun addClipping(item: ClippingItem) {
+        val next = (listOf(item) + _clippings.value).take(60)
+        _clippings.value = next
+        saveClippings(next)
+    }
+
+    fun deleteClipping(id: String) {
+        val next = _clippings.value.filterNot { it.id == id }
+        _clippings.value = next
+        saveClippings(next)
+    }
+
+    fun clearClippings() {
+        _clippings.value = emptyList()
+        prefs.edit().remove(KEY_CLIPPINGS_JSON).apply()
+    }
+
+    private fun saveClippings(items: List<ClippingItem>) {
+        val arr = JSONArray()
+        items.forEach { c ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", c.id)
+                    put("text", c.text.take(2000))
+                    put("img", c.imageUrl)
+                    put("url", c.sourceUrl)
+                    put("domain", c.sourceDomain)
+                    put("at", c.createdAt)
+                },
+            )
+        }
+        prefs.edit().putString(KEY_CLIPPINGS_JSON, arr.toString()).apply()
+    }
+
+    private fun loadClippings(): List<ClippingItem> {
+        val raw = prefs.getString(KEY_CLIPPINGS_JSON, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    add(
+                        ClippingItem(
+                            id = id,
+                            text = obj.optString("text", ""),
+                            imageUrl = obj.optString("img", ""),
+                            sourceUrl = obj.optString("url", ""),
+                            sourceDomain = obj.optString("domain", ""),
+                            createdAt = obj.optLong("at", 0L),
+                        ),
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private companion object {
         const val PREFS_NAME = "eugenew_browser_prefs"
         const val KEY_THEME = "theme_mode"
@@ -416,5 +495,13 @@ class BrowserPreferences(context: Context) {
         const val KEY_USAGE_SECONDS_TOTAL = "usage_seconds_total"
         const val KEY_DEFAULT_BROWSER_PROMPT_PENDING = "default_browser_prompt_pending"
         const val KEY_DEFAULT_BROWSER_PROMPT_DISMISSED = "default_browser_prompt_dismissed"
+        const val KEY_ANIMATION_MODE = "animation_mode"
+        const val KEY_DEVICE_LAYOUT_MODE = "device_layout_mode"
+        const val KEY_RESPECT_SYSTEM_MOTION = "respect_system_motion"
+        const val KEY_SITE_THEME_COLOR = "site_theme_color_enabled"
+        const val KEY_EDGE_GESTURES = "edge_gestures_enabled"
+        const val KEY_DOT_PULL_REFRESH = "dot_pull_refresh_enabled"
+        const val KEY_LINK_PEEK = "link_peek_enabled"
+        const val KEY_CLIPPINGS_JSON = "clippings_shelf_json"
     }
 }

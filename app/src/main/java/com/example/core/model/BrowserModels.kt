@@ -16,6 +16,28 @@ enum class ThemeMode(val storageValue: String) {
     }
 }
 
+enum class AnimationMode(val storageValue: String) {
+    MAXIMUM("max"),
+    CALM("calm"),
+    OFF("off");
+
+    companion object {
+        fun fromStorage(value: String?): AnimationMode =
+            entries.firstOrNull { it.storageValue == value } ?: MAXIMUM
+    }
+}
+
+enum class DeviceLayoutMode(val storageValue: String) {
+    AUTO("auto"),
+    PHONE("phone"),
+    TABLET("tablet");
+
+    companion object {
+        fun fromStorage(value: String?): DeviceLayoutMode =
+            entries.firstOrNull { it.storageValue == value } ?: AUTO
+    }
+}
+
 enum class SearchEngine(
     val displayName: String,
     val storageValue: String,
@@ -168,6 +190,12 @@ data class BrowserSettings(
     val dockOrbBlurEnabled: Boolean = true,
     val backgroundDotsEnabled: Boolean = true,
     val animationsEnabled: Boolean = true,
+    val animationMode: AnimationMode = AnimationMode.MAXIMUM,
+    val respectSystemMotion: Boolean = true,
+    val siteThemeColorEnabled: Boolean = true,
+    val edgeGesturesEnabled: Boolean = true,
+    val dotPullRefreshEnabled: Boolean = true,
+    val linkPeekEnabled: Boolean = true,
     val gyroLogoPerspectiveEnabled: Boolean = true,
     val allowSiteCamera: Boolean = false,
     val allowSiteMic: Boolean = false,
@@ -175,6 +203,7 @@ data class BrowserSettings(
     val homeLeftButton: HomeShortcut = HomeShortcut.SETTINGS,
     val homeRightButton: HomeShortcut = HomeShortcut.RECENT_TABS,
     val translateLanguage: TranslateLanguage = TranslateLanguage.RU,
+    val deviceLayoutMode: DeviceLayoutMode = DeviceLayoutMode.AUTO,
 )
 
 enum class ActiveSheet {
@@ -185,6 +214,7 @@ enum class ActiveSheet {
     DOWNLOADS,
     MENU,
     SETTINGS,
+    CLIPPINGS,
 }
 
 enum class TutorialStep {
@@ -240,6 +270,7 @@ data class BrowserTab(
     val isPinned: Boolean = false,
     val errorMessage: String? = null,
     val redirectAlert: RedirectChainAlert? = null,
+    val siteThemeColorArgb: Long? = null,
 ) {
     val isHome: Boolean get() = url.isBlank()
 
@@ -324,6 +355,20 @@ data class DownloadItem(
         }
 }
 
+data class ClippingItem(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String = "",
+    val imageUrl: String = "",
+    val sourceUrl: String = "",
+    val sourceDomain: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+data class SplitScreenState(
+    val secondaryTabId: String,
+    val ratio: Float = 0.5f,
+)
+
 data class BrowserUiState(
     val tabs: List<BrowserTab> = listOf(BrowserTab()),
     val activeTabId: String = "",
@@ -334,6 +379,9 @@ data class BrowserUiState(
     val history: List<HistoryItem> = emptyList(),
     val bookmarks: List<BookmarkItem> = emptyList(),
     val downloads: List<DownloadItem> = emptyList(),
+    val clippings: List<ClippingItem> = emptyList(),
+    val splitScreen: SplitScreenState? = null,
+    val readerModeTabId: String? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val settings: BrowserSettings = BrowserSettings(),
@@ -384,6 +432,9 @@ data class BrowserUiState(
 
     val isSettingsOverlayOpen: Boolean
         get() = activeSheet == ActiveSheet.SETTINGS
+
+    val isClippingsOverlayOpen: Boolean
+        get() = activeSheet == ActiveSheet.CLIPPINGS
 }
 
 object UrlResolver {
