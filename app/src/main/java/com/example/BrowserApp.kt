@@ -367,26 +367,6 @@ fun BrowserApp(
                 )
             }
 
-            // Всплывающее меню с блюром при свайпе вверх по кнопке «три точки»
-            val isLandscapeQuickMenu = androidx.compose.ui.platform.LocalConfiguration.current.let {
-                it.screenWidthDp > it.screenHeightDp
-            }
-            MenuQuickSwipeOverlay(
-                visible = menuQuickSwipeVisible,
-                items = quickMenuItems,
-                hoveredIndex = menuQuickSwipeHoveredIndex,
-                anchorCenterInRoot = menuButtonCenterInRoot,
-                isLandscape = isLandscapeQuickMenu,
-                hapticsEnabled = state.settings.hapticsEnabled,
-                blurEnabled = !state.settings.lowEndDeviceMode,
-                onItemBoundsChanged = { bounds -> menuQuickSwipeItemBounds = bounds },
-                onActionSelected = handleQuickMenuAction,
-                onDismiss = {
-                    menuQuickSwipeVisible = false
-                    menuQuickSwipeHoveredIndex = null
-                },
-            )
-
             override fun onImageLongPressed(
                 imageUrl: String,
                 sourceUrl: String,
@@ -593,19 +573,6 @@ fun BrowserApp(
             isHome = activeTab.isHome,
             isBookmarked = state.isCurrentUrlBookmarked,
         )
-    }
-    val handleQuickMenuAction: (QuickMenuAction) -> Unit = { action ->
-        menuQuickSwipeVisible = false
-        menuQuickSwipeHoveredIndex = null
-        when (action) {
-            QuickMenuAction.SETTINGS -> handleToggleSettings()
-            QuickMenuAction.HISTORY -> viewModel.openSheet(ActiveSheet.LIBRARY, LibrarySection.HISTORY)
-            QuickMenuAction.DOWNLOADS -> viewModel.openSheet(ActiveSheet.DOWNLOADS)
-            QuickMenuAction.SPLIT_SCREEN -> viewModel.openSplitScreenWithHomeOrOther()
-            QuickMenuAction.TOGGLE_BOOKMARK -> viewModel.toggleBookmark()
-            QuickMenuAction.RELOAD -> viewModel.reloadOrStop()
-            QuickMenuAction.NEW_TAB -> viewModel.createNewTab()
-        }
     }
 
     var qrDialogUrl by remember { mutableStateOf<String?>(null) }
@@ -1067,6 +1034,20 @@ fun BrowserApp(
         }
     }
     val anyOverlayOrPull = state.isAnyOverlayOpen || anyPullPastThreshold
+
+    val handleQuickMenuAction: (QuickMenuAction) -> Unit = { action ->
+        menuQuickSwipeVisible = false
+        menuQuickSwipeHoveredIndex = null
+        when (action) {
+            QuickMenuAction.SETTINGS -> handleToggleSettings()
+            QuickMenuAction.HISTORY -> viewModel.openSheet(ActiveSheet.LIBRARY, LibrarySection.HISTORY)
+            QuickMenuAction.DOWNLOADS -> viewModel.openSheet(ActiveSheet.DOWNLOADS)
+            QuickMenuAction.SPLIT_SCREEN -> viewModel.openSplitScreenWithHomeOrOther()
+            QuickMenuAction.TOGGLE_BOOKMARK -> viewModel.toggleBookmark()
+            QuickMenuAction.RELOAD -> viewModel.reloadOrStop()
+            QuickMenuAction.NEW_TAB -> viewModel.createNewTab()
+        }
+    }
 
     var introDismissed by rememberSaveable { mutableStateOf(false) }
 
@@ -1680,6 +1661,26 @@ fun BrowserApp(
                 },
             )
             }
+
+            // Всплывающее меню с блюром при свайпе вверх по кнопке «три точки»
+            val isLandscapeQuickMenu = androidx.compose.ui.platform.LocalConfiguration.current.let {
+                it.screenWidthDp > it.screenHeightDp
+            }
+            MenuQuickSwipeOverlay(
+                visible = menuQuickSwipeVisible,
+                items = quickMenuItems,
+                hoveredIndex = menuQuickSwipeHoveredIndex,
+                anchorCenterInRoot = menuButtonCenterInRoot,
+                isLandscape = isLandscapeQuickMenu,
+                hapticsEnabled = state.settings.hapticsEnabled,
+                blurEnabled = !state.settings.lowEndDeviceMode,
+                onItemBoundsChanged = { bounds -> menuQuickSwipeItemBounds = bounds },
+                onActionSelected = handleQuickMenuAction,
+                onDismiss = {
+                    menuQuickSwipeVisible = false
+                    menuQuickSwipeHoveredIndex = null
+                },
+            )
 
             // Баннер отмены закрытия вкладки (5 секунд, 5 соединений созвездия)
             BoxWithConstraints(
