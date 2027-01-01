@@ -74,6 +74,7 @@ import com.example.core.motion.ewPressScale
 import com.example.engine.ChromiumWebViewHost
 import com.example.engine.ChromiumWebViewPool
 import com.example.engine.EngineCommand
+import com.example.features.effects.PinchSaveState
 import com.example.ui.theme.EwShapes
 
 /**
@@ -113,6 +114,8 @@ fun BrowserScreen(
     snapshotBackdrop: ImageBitmap? = null,
     isHomePaused: Boolean = false,
     pixelBackState: PixelBackState = remember { PixelBackState() },
+    pinchSaveState: PinchSaveState = remember { PinchSaveState() },
+    onFourFingerPinchSave: (tiltZ: Float) -> Unit = {},
     onEditGoogleQuery: (String) -> Unit = {},
     onGoogleRedesignActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -237,14 +240,26 @@ fun BrowserScreen(
                     val visualBackP = backP.coerceIn(0f, 1f)
                     val backDir = if (pixelBackState.edge == 0) 1f else -1f
                     val baseScale = if (backP > 0.002f) 1f - 0.11f * visualBackP else 1f
-                    val s = baseScale * pullCordState.pageRecoilScale.value
+                    val pinchP = pinchSaveState.liveProgress.value.coerceIn(0f, 1.15f)
+                    val pinchVisualP = pinchP.coerceIn(0f, 1f)
+                    val pinchScale = if (pinchP > 0.002f) 1f - 0.16f * pinchVisualP else 1f
+                    val s = baseScale * pullCordState.pageRecoilScale.value * pinchScale
                     scaleX = s
                     scaleY = s
-                    if (backP > 0.002f) {
-                        translationX = backDir * backShiftPx * visualBackP
-                        shape = RoundedCornerShape((28f * visualBackP).dp)
+                    if (pinchP > 0.002f) {
+                        cameraDistance = 18f * density.density
+                        rotationZ = pinchSaveState.liveTiltZ.value
+                        rotationX = 5.5f * pinchVisualP
+                    } else {
+                        rotationZ = 0f
+                        rotationX = 0f
+                    }
+                    val activeRoundP = maxOf(visualBackP, pinchVisualP)
+                    if (activeRoundP > 0.002f) {
+                        translationX = if (backP > 0.002f) backDir * backShiftPx * visualBackP else 0f
+                        shape = RoundedCornerShape((30f * activeRoundP).dp)
                         clip = true
-                        shadowElevation = (12f * visualBackP).dp.toPx()
+                        shadowElevation = (14f * activeRoundP).dp.toPx()
                     } else {
                         translationX = 0f
                         clip = false
@@ -254,12 +269,19 @@ fun BrowserScreen(
                 .drawWithContent {
                     drawContent()
                     val visualBackP = pixelBackState.progress.value.coerceIn(0f, 1f)
-                    if (visualBackP > 0.005f) {
-                        val radiusPx = (28f * visualBackP).dp.toPx()
+                    val pinchVisualP = pinchSaveState.liveProgress.value.coerceIn(0f, 1f)
+                    val activeRoundP = maxOf(visualBackP, pinchVisualP)
+                    if (activeRoundP > 0.005f) {
+                        val radiusPx = (30f * activeRoundP).dp.toPx()
+                        val borderAlpha = if (pinchVisualP > visualBackP) {
+                            if (pinchSaveState.thresholdReached) 0.72f * pinchVisualP else 0.36f * pinchVisualP
+                        } else {
+                            0.5f * visualBackP
+                        }
                         drawRoundRect(
-                            color = backBorderColor.copy(alpha = 0.5f * visualBackP),
+                            color = backBorderColor.copy(alpha = borderAlpha),
                             cornerRadius = CornerRadius(radiusPx, radiusPx),
-                            style = Stroke(width = 1.dp.toPx()),
+                            style = Stroke(width = (if (pinchSaveState.thresholdReached) 2.dp else 1.dp).toPx()),
                         )
                     }
                 },

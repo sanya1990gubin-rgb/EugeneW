@@ -105,6 +105,7 @@ import com.example.core.model.BrowserSettings
 import com.example.core.model.HomeShortcut
 import com.example.core.model.TranslateLanguage
 import com.example.core.motion.EwMotion
+import com.example.core.motion.EwWaveRevealRow
 import com.example.core.motion.ewPressScale
 import com.example.core.permissions.BrowserPermissionType
 import com.example.core.permissions.BrowserPermissionsHelper
@@ -403,69 +404,112 @@ fun SettingsPanelContent(
                                 )
                             }
 
-                            SettingsFolderCard(
-                                icon = Icons.Rounded.Tune,
-                                title = stringResource(R.string.settings_folder_interface),
-                                description = stringResource(R.string.settings_folder_interface_desc),
-                                testTag = "settings_folder_interface",
-                                onClick = {
-                                    tick()
-                                    selectedFolder = SettingsFolder.INTERFACE
-                                },
-                            )
-                            SettingsFolderCard(
-                                icon = Icons.Rounded.BlurOn,
-                                title = stringResource(R.string.settings_folder_performance),
-                                description = stringResource(R.string.settings_folder_performance_desc),
-                                testTag = "settings_folder_performance",
-                                onClick = {
-                                    tick()
-                                    selectedFolder = SettingsFolder.PERFORMANCE
-                                },
-                            )
-                            SettingsFolderCard(
-                                icon = Icons.Rounded.Security,
-                                title = stringResource(R.string.settings_folder_security),
-                                description = stringResource(R.string.settings_folder_security_desc),
-                                testTag = "settings_folder_security",
-                                onClick = {
-                                    tick()
-                                    selectedFolder = SettingsFolder.SECURITY
-                                },
-                            )
-                            SettingsFolderCard(
-                                icon = Icons.Rounded.Shield,
-                                title = stringResource(R.string.settings_folder_permissions),
-                                description = stringResource(R.string.settings_folder_permissions_desc),
-                                testTag = "settings_folder_permissions",
-                                onClick = {
-                                    tick()
-                                    selectedFolder = SettingsFolder.PERMISSIONS
-                                },
-                            )
-                            SettingsFolderCard(
-                                icon = Icons.Rounded.SystemUpdate,
-                                title = stringResource(R.string.settings_folder_updates),
-                                description = updatesDesc,
-                                showBadgeDot = hasUpdate,
-                                highlightDescription = hasUpdate,
-                                testTag = "settings_folder_updates",
-                                onClick = {
-                                    tick()
-                                    selectedFolder = SettingsFolder.UPDATES_ABOUT
-                                },
-                            )
-                            if (settings.betaUnlocked) {
+                            val betaOffset = if (settings.betaUnlocked) 1 else 0
+                            EwWaveRevealRow(
+                                bottomOrder = 4 + betaOffset,
+                                animationsEnabled = settings.animationsEnabled,
+                                replayKey = !isSheetClosed,
+                                isActive = !isSheetClosed,
+                            ) {
                                 SettingsFolderCard(
-                                    icon = Icons.Rounded.Science,
-                                    title = stringResource(R.string.settings_folder_beta),
-                                    description = stringResource(R.string.settings_folder_beta_desc),
-                                    testTag = "settings_folder_beta",
+                                    icon = Icons.Rounded.Tune,
+                                    title = stringResource(R.string.settings_folder_interface),
+                                    description = stringResource(R.string.settings_folder_interface_desc),
+                                    testTag = "settings_folder_interface",
                                     onClick = {
                                         tick()
-                                        selectedFolder = SettingsFolder.BETA
+                                        selectedFolder = SettingsFolder.INTERFACE
                                     },
                                 )
+                            }
+                            EwWaveRevealRow(
+                                bottomOrder = 3 + betaOffset,
+                                animationsEnabled = settings.animationsEnabled,
+                                replayKey = !isSheetClosed,
+                                isActive = !isSheetClosed,
+                            ) {
+                                SettingsFolderCard(
+                                    icon = Icons.Rounded.BlurOn,
+                                    title = stringResource(R.string.settings_folder_performance),
+                                    description = stringResource(R.string.settings_folder_performance_desc),
+                                    testTag = "settings_folder_performance",
+                                    onClick = {
+                                        tick()
+                                        selectedFolder = SettingsFolder.PERFORMANCE
+                                    },
+                                )
+                            }
+                            EwWaveRevealRow(
+                                bottomOrder = 2 + betaOffset,
+                                animationsEnabled = settings.animationsEnabled,
+                                replayKey = !isSheetClosed,
+                                isActive = !isSheetClosed,
+                            ) {
+                                SettingsFolderCard(
+                                    icon = Icons.Rounded.Security,
+                                    title = stringResource(R.string.settings_folder_security),
+                                    description = stringResource(R.string.settings_folder_security_desc),
+                                    testTag = "settings_folder_security",
+                                    onClick = {
+                                        tick()
+                                        selectedFolder = SettingsFolder.SECURITY
+                                    },
+                                )
+                            }
+                            EwWaveRevealRow(
+                                bottomOrder = 1 + betaOffset,
+                                animationsEnabled = settings.animationsEnabled,
+                                replayKey = !isSheetClosed,
+                                isActive = !isSheetClosed,
+                            ) {
+                                SettingsFolderCard(
+                                    icon = Icons.Rounded.Shield,
+                                    title = stringResource(R.string.settings_folder_permissions),
+                                    description = stringResource(R.string.settings_folder_permissions_desc),
+                                    testTag = "settings_folder_permissions",
+                                    onClick = {
+                                        tick()
+                                        selectedFolder = SettingsFolder.PERMISSIONS
+                                    },
+                                )
+                            }
+                            EwWaveRevealRow(
+                                bottomOrder = betaOffset,
+                                animationsEnabled = settings.animationsEnabled,
+                                replayKey = !isSheetClosed,
+                                isActive = !isSheetClosed,
+                            ) {
+                                SettingsFolderCard(
+                                    icon = Icons.Rounded.SystemUpdate,
+                                    title = stringResource(R.string.settings_folder_updates),
+                                    description = updatesDesc,
+                                    showBadgeDot = hasUpdate,
+                                    highlightDescription = hasUpdate,
+                                    testTag = "settings_folder_updates",
+                                    onClick = {
+                                        tick()
+                                        selectedFolder = SettingsFolder.UPDATES_ABOUT
+                                    },
+                                )
+                            }
+                            if (settings.betaUnlocked) {
+                                EwWaveRevealRow(
+                                    bottomOrder = 0,
+                                    animationsEnabled = settings.animationsEnabled,
+                                    replayKey = !isSheetClosed,
+                                    isActive = !isSheetClosed,
+                                ) {
+                                    SettingsFolderCard(
+                                        icon = Icons.Rounded.Science,
+                                        title = stringResource(R.string.settings_folder_beta),
+                                        description = stringResource(R.string.settings_folder_beta_desc),
+                                        testTag = "settings_folder_beta",
+                                        onClick = {
+                                            tick()
+                                            selectedFolder = SettingsFolder.BETA
+                                        },
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                         }

@@ -130,33 +130,39 @@ class PullCordState {
             return
         }
 
-        val shutterPeak = if (animMode == AnimationMode.CALM) 0.10f else 0.18f
-        val flashPeak = if (animMode == AnimationMode.CALM) 0.80f else 0.96f
+        try {
+            val shutterPeak = if (animMode == AnimationMode.CALM) 0.10f else 0.18f
+            val flashPeak = if (animMode == AnimationMode.CALM) 0.80f else 0.96f
 
-        shutterDarkAlpha.snapTo(0f)
-        shutterDarkAlpha.animateTo(shutterPeak, tween(durationMillis = 42, easing = FastOutLinearInEasing))
-        pageRecoilScale.snapTo(0.985f)
+            shutterDarkAlpha.snapTo(0f)
+            shutterDarkAlpha.animateTo(shutterPeak, tween(durationMillis = 42, easing = FastOutLinearInEasing))
+            pageRecoilScale.snapTo(0.985f)
 
-        flashAlpha.animateTo(flashPeak, tween(durationMillis = 62, easing = FastOutLinearInEasing))
-        shutterDarkAlpha.snapTo(0f)
-        cordLengthPx.snapTo(0f)
-        swayXPx.snapTo(0f)
-        onRefresh()
+            flashAlpha.animateTo(flashPeak, tween(durationMillis = 62, easing = FastOutLinearInEasing))
+            shutterDarkAlpha.snapTo(0f)
+            cordLengthPx.snapTo(0f)
+            swayXPx.snapTo(0f)
+            onRefresh()
 
-        delay(if (animMode == AnimationMode.CALM) 48L else 62L)
+            delay(if (animMode == AnimationMode.CALM) 48L else 62L)
 
-        flashAlpha.animateTo(
-            targetValue = 0f,
-            animationSpec = tween(
-                durationMillis = if (animMode == AnimationMode.CALM) 240 else 360,
-                easing = LinearOutSlowInEasing,
-            ),
-        )
-        pageRecoilScale.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(dampingRatio = 0.80f, stiffness = 300f),
-        )
-        isFlashing = false
+            flashAlpha.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = if (animMode == AnimationMode.CALM) 240 else 360,
+                    easing = LinearOutSlowInEasing,
+                ),
+            )
+            pageRecoilScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 300f),
+            )
+        } finally {
+            flashAlpha.snapTo(0f)
+            shutterDarkAlpha.snapTo(0f)
+            pageRecoilScale.snapTo(1f)
+            isFlashing = false
+        }
     }
 }
 

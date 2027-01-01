@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.blur.NaturalBlurDefaults
 import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurSurface
 import com.example.core.motion.ewPressScale
@@ -192,9 +193,18 @@ private fun SplitHomePillButton(
             .testTag(testTag),
         contentAlignment = Alignment.Center,
     ) {
+        val isDark = NaturalBlurDefaults.isSurfaceDark()
+        val glassTint = if (isDark) {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.42f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.44f)
+        }
+        val pillShape = RoundedCornerShape(height / 2)
         NaturalBlurSurface(
-            shape = RoundedCornerShape(height / 2),
+            shape = pillShape,
             elevation = NaturalBlurElevation.Primary,
+            tintColor = glassTint,
+            blurRadiusOverride = 12.dp,
             modifier = Modifier
                 .width(width)
                 .height(height),

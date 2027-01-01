@@ -747,36 +747,11 @@ private fun MenuWaveRevealRow(
     animationsEnabled: Boolean,
     content: @Composable () -> Unit,
 ) {
-    val progress = remember { Animatable(if (animationsEnabled) 0f else 1f) }
-    val risePx = with(LocalDensity.current) { 26.dp.toPx() }
-
-    LaunchedEffect(animationsEnabled) {
-        if (!animationsEnabled) {
-            progress.snapTo(1f)
-        } else {
-            delay(bottomOrder * 38L)
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = MenuWaveSpring,
-            )
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                val p = progress.value
-                val s = 0.80f + 0.20f * p
-                scaleX = s
-                scaleY = s
-                translationY = (1f - p) * risePx
-                alpha = p.coerceIn(0f, 1f)
-                transformOrigin = TransformOrigin(0.5f, 1f)
-            },
-    ) {
-        content()
-    }
+    com.example.core.motion.EwWaveRevealRow(
+        bottomOrder = bottomOrder,
+        animationsEnabled = animationsEnabled,
+        content = content,
+    )
 }
 
 @Composable

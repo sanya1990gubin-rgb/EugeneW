@@ -303,4 +303,16 @@
     <string name="pull_cord_refresh_title">Обновление шнуром из угла</string>
     <string name="pull_cord_refresh_desc">Свайп из правого верхнего угла опускает верёвку — потяните для вспышки и перезагрузки</string>
     <string name="pull_cord_refresh_cd">Шнур обновления страницы. Потяните вниз для перезагрузки</string>
+    <string name="saved_sites_title">Сохранённые</string>
+    <string name="saved_sites_add_cd">Добавить сайт</string>
+    <string name="saved_sites_add_hint">Адрес сайта или ссылка</string>
+    <string name="saved_sites_add_action">Сохранить</string>
+    <string name="saved_sites_empty_title">Пока пусто</string>
+    <string name="saved_sites_empty_desc">Сведите 4 пальца внутрь на сайте (3 сверху и 1 снизу) или добавьте вручную</string>
+    <string name="saved_sites_added_toast">Сохранено в «+»</string>
+    <string name="saved_sites_already_toast">Уже в «+»</string>
+    <string name="saved_sites_remove_cd">Удалить из сохранённых</string>
+    <string name="saved_sites_pinch_hint">Отпустите, чтобы сохранить в «+»</string>
+    <string name="saved_sites_strip_empty_hint">Сведите 4 пальца на сайте или нажмите +</string>
+    <string name="open_site_label">Открыть сайт</string>
 </resources>

@@ -425,6 +425,13 @@ class ChromiumWebViewPool(
             if (desktopFlags[tabId] != isDesktop) {
                 applyDesktopMode(existing, tabId, isDesktop, reload = false)
             }
+            if (initialUrl.isNotBlank() && existing.url.isNullOrBlank()) {
+                val safeInitial = BrowserSecurity.sanitizeAndUpgradeUrl(initialUrl, effectiveHttpsOnly(initialUrl))
+                if (!safeInitial.isNullOrBlank()) {
+                    redirectGuard.onUserInitiatedNavigation(tabId, safeInitial)
+                    existing.loadUrl(safeInitial)
+                }
+            }
             return existing
         }
 
@@ -460,12 +467,53 @@ class ChromiumWebViewPool(
             }
 
             // Record exact last tap location natively (zero JS bridge) for downloads, link peek & image clip
+            // Also block WebView pinch-zoom immediately when more than 3 fingers touch the screen
             var downX = 0f
             var downY = 0f
+            var blockedZoomForGesture = false
+            var dispatchingCancel = false
             @SuppressLint("ClickableViewAccessibility")
             setOnTouchListener { view, event ->
                 val wv = view as? WebView
-                when (event.actionMasked) {
+                if (dispatchingCancel) return@setOnTouchListener false
+                val action = event.actionMasked
+                if (event.pointerCount > 3 && !blockedZoomForGesture) {
+                    blockedZoomForGesture = true
+                    wv?.settings?.apply {
+                        setSupportZoom(false)
+                        builtInZoomControls = false
+                    }
+                    if (wv != null) {
+                        val cancelEv = MotionEvent.obtain(
+                            event.downTime,
+                            event.eventTime,
+                            MotionEvent.ACTION_CANCEL,
+                            event.x,
+                            event.y,
+                            0,
+                        )
+                        dispatchingCancel = true
+                        try {
+                            wv.onTouchEvent(cancelEv)
+                        } finally {
+                            dispatchingCancel = false
+                            cancelEv.recycle()
+                        }
+                    }
+                    return@setOnTouchListener true
+                }
+                if (blockedZoomForGesture) {
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        blockedZoomForGesture = false
+                        val zoomAllowed = currentSettings.zoomEnabled
+                        wv?.settings?.apply {
+                            setSupportZoom(zoomAllowed)
+                            builtInZoomControls = zoomAllowed
+                        }
+                    }
+                    return@setOnTouchListener true
+                }
+                when (action) {
                     MotionEvent.ACTION_DOWN -> {
                         downX = event.rawX
                         downY = event.rawY
@@ -1220,6 +1268,7 @@ class ChromiumWebViewPool(
         currentMainHostByTab.remove(tabId)
         currentMainRootByTab.remove(tabId)
         lastTapByTab.remove(tabId)
+        pausedTabs.remove(tabId)
         if (activeTabId == tabId) activeTabId = null
         val wv = webViews.remove(tabId) ?: return
         desktopFlags.remove(tabId)

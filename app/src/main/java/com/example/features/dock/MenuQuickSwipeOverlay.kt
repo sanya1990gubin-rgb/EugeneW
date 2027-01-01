@@ -406,48 +406,94 @@ fun MenuQuickSwipeOverlay(
             }
         }
 
-        // Полупрозрачная тёмная вуаль позади меню — закрывает при нажатии мимо
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(EwMotion.enterTween(150)),
-            exit = fadeOut(EwMotion.exitTween(120)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (isDark) 0.28f else 0.14f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
+        // Полупрозрачная вуаль позади меню — плавно проявляется вместе с морфингом (0 рекомпозиций)
+        val morphProgress = remember { androidx.compose.animation.core.Animatable(if (visible) 1f else 0f) }
+        LaunchedEffect(visible) {
+            if (visible) {
+                morphProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = 380f,
                     ),
-            )
+                )
+            } else {
+                morphProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(
+                        durationMillis = 140,
+                        easing = androidx.compose.animation.core.FastOutLinearInEasing,
+                    ),
+                )
+            }
         }
 
-        val origin = if (resolvedIsLandscape) TransformOrigin(1f, 0.85f) else TransformOrigin(0.88f, 1f)
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(EwMotion.enterTween(140)) +
-                expandVertically(
-                    expandFrom = Alignment.Bottom,
-                    animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
-                ) +
-                scaleIn(
-                    initialScale = 0.84f,
-                    transformOrigin = origin,
-                    animationSpec = EwMotion.SpatialSpringFloat,
+        val isMounted = visible || morphProgress.value > 0.004f
+        if (!isMounted) return@BoxWithConstraints
+
+        val anchorOffsetX = if (resolvedIsLandscape) {
+            val ax = if (anchorCenterInRoot != Offset.Zero) anchorCenterInRoot.x else screenW - edgePad * 3f
+            (ax - targetOffset.x.toFloat()).coerceIn(0f, cardW)
+        } else {
+            val ax = if (anchorCenterInRoot != Offset.Zero) anchorCenterInRoot.x else targetOffset.x + cardW * 0.86f
+            (ax - targetOffset.x.toFloat()).coerceIn(0f, cardW)
+        }
+        val anchorOffsetY = if (resolvedIsLandscape) {
+            val ay = if (anchorCenterInRoot != Offset.Zero) anchorCenterInRoot.y else targetOffset.y + cardH * 0.85f
+            (ay - targetOffset.y.toFloat()).coerceIn(0f, cardH)
+        } else {
+            cardH
+        }
+        val pivotX = (anchorOffsetX / cardW.coerceAtLeast(1f)).coerceIn(0.12f, 0.96f)
+        val pivotY = (anchorOffsetY / cardH.coerceAtLeast(1f)).coerceIn(0.15f, 1f)
+        val morphOrigin = TransformOrigin(pivotX, pivotY)
+        val riseFromAnchorPx = with(density) { if (resolvedIsLandscape) 0f else 28.dp.toPx() }
+        val shiftFromAnchorXPx = with(density) { if (resolvedIsLandscape) 24.dp.toPx() else 0f }
+        val rowWaveRisePx = with(density) { 14.dp.toPx() }
+        val scrimTargetAlpha = if (isDark) 0.28f else 0.14f
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = morphProgress.value.coerceIn(0f, 1f)
+                }
+                .background(Color.Black.copy(alpha = scrimTargetAlpha))
+                .then(
+                    if (visible) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss,
+                        )
+                    } else {
+                        Modifier
+                    },
                 ),
-            exit = fadeOut(EwMotion.exitTween(100)) +
-                shrinkVertically(
-                    shrinkTowards = Alignment.Bottom,
-                    animationSpec = EwMotion.exitTween(120),
-                ) +
-                scaleOut(
-                    targetScale = 0.86f,
-                    transformOrigin = origin,
-                    animationSpec = EwMotion.exitTween(110),
-                ),
-            modifier = Modifier.offset { targetOffset },
+        )
+
+        Box(
+            modifier = Modifier
+                .offset { targetOffset }
+                .graphicsLayer {
+                    val p = morphProgress.value
+                    val pClamped = p.coerceIn(0f, 1f)
+                    val eased = pClamped * pClamped * (3f - 2f * pClamped)
+                    val over = (p - 1f).coerceAtLeast(0f)
+                    // Плавный морфинг из пилюли трёх точек в полную карточку без сплющивания и рывков
+                    val sx = 0.28f + 0.72f * eased + over * 0.10f
+                    val sy = 0.18f + 0.82f * eased + over * 0.10f
+                    scaleX = sx
+                    scaleY = sy
+                    translationX = (1f - eased) * shiftFromAnchorXPx
+                    translationY = (1f - eased) * riseFromAnchorPx
+                    alpha = (eased * 1.45f).coerceIn(0f, 1f)
+                    transformOrigin = morphOrigin
+                    // Морфинг скругления: от почти круглой капсулы к спокойным 26.dp
+                    val cornerDp = (26f + (1f - eased) * 26f).coerceAtLeast(20f)
+                    shape = RoundedCornerShape(cornerDp.dp)
+                    clip = true
+                },
         ) {
             NaturalBlurSurface(
                 shape = cardShape,
@@ -499,6 +545,8 @@ fun MenuQuickSwipeOverlay(
                     ) {
                         items.forEachIndexed { index, item ->
                             val isSelected = activeIdx == index
+                            val revIndex = (items.size - 1) - index
+                            val rowStart = (0.08f + revIndex * 0.055f).coerceAtMost(0.42f)
                             val rowScale by animateFloatAsState(
                                 targetValue = if (isSelected) 1.025f else 1f,
                                 animationSpec = EwMotion.TactilePressSpring,
@@ -514,8 +562,13 @@ fun MenuQuickSwipeOverlay(
                                     .fillMaxWidth()
                                     .height(QuickMenuRowHeight)
                                     .graphicsLayer {
-                                        scaleX = rowScale
-                                        scaleY = rowScale
+                                        val p = morphProgress.value.coerceIn(0f, 1.08f)
+                                        val rowT = ((p - rowStart) / (1f - rowStart)).coerceIn(0f, 1f)
+                                        val easedRow = rowT * rowT * (3f - 2f * rowT)
+                                        scaleX = rowScale * (0.94f + 0.06f * easedRow)
+                                        scaleY = rowScale * (0.94f + 0.06f * easedRow)
+                                        translationY = (1f - easedRow) * rowWaveRisePx
+                                        alpha = easedRow
                                     }
                                     .clip(rowShape)
                                     .onGloballyPositioned { coords ->
@@ -524,7 +577,7 @@ fun MenuQuickSwipeOverlay(
                                             onItemBoundsChanged(itemBounds.toList())
                                         }
                                     }
-                                    .clickable {
+                                    .clickable(enabled = visible) {
                                         if (hapticsEnabled) {
                                             view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                         }

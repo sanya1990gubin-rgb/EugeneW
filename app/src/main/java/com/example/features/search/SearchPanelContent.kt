@@ -6,8 +6,10 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,10 +36,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -133,9 +137,11 @@ import com.example.core.blur.NaturalBlurSurface
 import com.example.core.model.BookmarkItem
 import com.example.core.model.BrowserSettings
 import com.example.core.model.HistoryItem
+import com.example.core.model.UrlResolver
 import com.example.core.model.SearchEngine
 import com.example.core.model.ThemeMode
 import com.example.core.motion.EwMotion
+import com.example.core.motion.EwWaveRevealRow
 import com.example.core.motion.ewPressScale
 import com.example.core.security.BrowserSecurity
 import com.example.core.share.LinkContextAction
@@ -190,6 +196,7 @@ fun SearchPanelContent(
     revealProgress: Float = 1f,
     revealProgressProvider: (() -> Float)? = null,
     isRevealed: Boolean = true,
+    skipTopPillWave: Boolean = false,
     onSearchPillBoundsChanged: (Rect) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onSubmit: (String) -> Unit,
@@ -470,17 +477,12 @@ fun SearchPanelContent(
             }
     }
 
-    val revealShiftPx = with(density) { 18.dp.toPx() }
     Column(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                val p = (revealProgressProvider?.invoke() ?: revealProgress).coerceIn(0f, 1.15f)
-                alpha = p.coerceIn(0f, 1f)
-                val s = 0.95f + 0.05f * p
-                scaleX = s
-                scaleY = s
-                translationY = (1f - p) * revealShiftPx
+                val p = (revealProgressProvider?.invoke() ?: revealProgress).coerceIn(0f, 1f)
+                alpha = (p * 1.4f).coerceIn(0f, 1f)
             }
             .padding(top = 12.dp, bottom = 12.dp),
     ) {
@@ -524,43 +526,64 @@ fun SearchPanelContent(
                     .then(dragHandleModifier),
             )
         } else {
-            Spacer(modifier = Modifier.height(26.dp))
+            Spacer(modifier = Modifier.height(34.dp))
         }
 
-        // Верхняя пилюля поиска — при вызове меню используется ИМЕННО ОНА (без дубликата!)
-        NaturalBlurSurface(
-            shape = EwShapes.Pill,
-            elevation = if (isLinkHoldMenuOpen) NaturalBlurElevation.Primary else NaturalBlurElevation.Nested,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .height(48.dp)
-                .zIndex(if (isLinkHoldMenuOpen) 25f else 1f)
-                .onGloballyPositioned { coords ->
-                    if (coords.isAttached) {
-                        val bounds = coords.boundsInRoot()
-                        searchPillBoundsInRoot = bounds
-                        onSearchPillBoundsChanged(bounds)
+        // Верхняя пилюля поиска — плавно расширяется по высоте под длинный текст и ссылки
+        var searchTextLineCount by remember { androidx.compose.runtime.mutableIntStateOf(1) }
+        LaunchedEffect(query.isEmpty()) {
+            if (query.isEmpty()) searchTextLineCount = 1
+        }
+        val isSearchMultiline = searchTextLineCount > 1 && query.isNotEmpty()
+        val searchPillCornerDp by animateDpAsState(
+            targetValue = if (isSearchMultiline) 20.dp else 24.dp,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = 360f),
+            label = "search_pill_corner_morph",
+        )
+        val searchPillShape = RoundedCornerShape(searchPillCornerDp)
+        val searchFieldVerticalPad by animateDpAsState(
+            targetValue = if (isSearchMultiline) 11.dp else 0.dp,
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
+            label = "search_field_vertical_pad",
+        )
+        val topPillModifier = Modifier.zIndex(if (isLinkHoldMenuOpen) 25f else 1f)
+        val topPillContent: @Composable () -> Unit = {
+            NaturalBlurSurface(
+                shape = searchPillShape,
+                elevation = if (isLinkHoldMenuOpen) NaturalBlurElevation.Primary else NaturalBlurElevation.Nested,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .heightIn(min = 48.dp, max = 148.dp)
+                    .animateContentSize(
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 360f),
+                    )
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            val bounds = coords.boundsInRoot()
+                            searchPillBoundsInRoot = bounds
+                            onSearchPillBoundsChanged(bounds)
+                        }
                     }
-                }
-                .graphicsLayer {
-                    alpha = searchPillAlpha
-                    scaleX = searchPillFocusScale
-                    scaleY = searchPillFocusScale
-                }
-                .border(
-                    width = 1.dp,
-                    color = if (isLinkHoldMenuOpen) {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
-                    } else {
-                        Color.Transparent
-                    },
-                    shape = EwShapes.Pill,
-                ),
-        ) {
+                    .graphicsLayer {
+                        alpha = searchPillAlpha
+                        scaleX = searchPillFocusScale
+                        scaleY = searchPillFocusScale
+                    }
+                    .border(
+                        width = 1.dp,
+                        color = if (isLinkHoldMenuOpen) {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+                        } else {
+                            Color.Transparent
+                        },
+                        shape = searchPillShape,
+                    ),
+            ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .wrapContentHeight()
                     .padding(start = 14.dp, end = 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -666,11 +689,37 @@ fun SearchPanelContent(
                     BasicTextField(
                         value = query,
                         onValueChange = { next ->
-                            if (!currentIsLinkHoldMenuOpen) onQueryChange(next)
+                            if (!currentIsLinkHoldMenuOpen) {
+                                // Убираем только невидимые/управляющие символы из буфера обмена, не мешая вводу пробелов
+                                val hasBadChars = next.any {
+                                    it == '\r' || it == '\n' || it == '\t' || it == '\u00A0' ||
+                                        it == '\u200B' || it == '\u200C' || it == '\u200D' ||
+                                        it == '\u2060' || it == '\uFEFF' || it.isISOControl()
+                                }
+                                val sanitized = if (hasBadChars) {
+                                    buildString(next.length) {
+                                        for (ch in next) {
+                                            when {
+                                                ch == '\r' || ch == '\n' || ch == '\t' || ch == '\u00A0' -> append(' ')
+                                                ch == '\u200B' || ch == '\u200C' || ch == '\u200D' ||
+                                                    ch == '\u2060' || ch == '\uFEFF' || ch.isISOControl() -> Unit
+                                                else -> append(ch)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    next
+                                }
+                                onQueryChange(sanitized)
+                            }
                         },
                         enabled = true,
                         readOnly = isLinkHoldMenuOpen,
-                        singleLine = true,
+                        singleLine = false,
+                        maxLines = 5,
+                        onTextLayout = { layoutResult ->
+                            searchTextLineCount = layoutResult.lineCount.coerceAtLeast(1)
+                        },
                         interactionSource = fieldInteraction,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
                             color = MaterialTheme.colorScheme.onSurface,
@@ -694,6 +743,7 @@ fun SearchPanelContent(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(vertical = searchFieldVerticalPad)
                             .focusRequester(focusRequester)
                             .onFocusChanged { focusState ->
                                 if (currentIsLinkHoldMenuOpen && focusState.isFocused) {
@@ -1060,6 +1110,22 @@ fun SearchPanelContent(
                 }
             }
         }
+        }
+        if (skipTopPillWave) {
+            Box(modifier = topPillModifier) {
+                topPillContent()
+            }
+        } else {
+            EwWaveRevealRow(
+                bottomOrder = 2,
+                animationsEnabled = settings.animationsEnabled,
+                replayKey = isRevealed,
+                isActive = isRevealed,
+                modifier = topPillModifier,
+            ) {
+                topPillContent()
+            }
+        }
 
         Box(
             modifier = Modifier
@@ -1084,15 +1150,21 @@ fun SearchPanelContent(
                         1.00f to Color.Transparent,
                     )
                 }
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                EwWaveRevealRow(
+                    bottomOrder = 1,
+                    animationsEnabled = settings.animationsEnabled,
+                    replayKey = isRevealed,
+                    isActive = isRevealed,
                 ) {
-            HorizontalPager(
-                state = pagerState,
-                contentPadding = PaddingValues(horizontal = 92.dp),
-                pageSpacing = if (settings.immersiveCardsEnabled) (-8).dp else 10.dp,
-                beyondViewportPageCount = 1,
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        HorizontalPager(
+                            state = pagerState,
+                            contentPadding = PaddingValues(horizontal = 92.dp),
+                            pageSpacing = if (settings.immersiveCardsEnabled) (-8).dp else 10.dp,
+                            beyondViewportPageCount = 1,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(68.dp)
@@ -1187,28 +1259,43 @@ fun SearchPanelContent(
                 }
             }
         }
+        }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Подсказки, закладки и недавние сайты (любой запрос из истории можно смахнуть в сторону)
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            contentPadding = PaddingValues(bottom = 6.dp),
+        // Подсказки, закладки и недавние сайты — вылетают первыми в волне снизу вверх
+        EwWaveRevealRow(
+            bottomOrder = 0,
+            animationsEnabled = settings.animationsEnabled,
+            replayKey = isRevealed,
+            isActive = isRevealed,
+            modifier = Modifier.weight(1f),
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                contentPadding = PaddingValues(bottom = 6.dp),
+            ) {
             if (query.isNotBlank()) {
                 item(key = "direct_query") {
+                    val detectedDirectUrl = remember(query) { UrlResolver.extractDirectUrlOrNull(query) }
+                    val directTitle = detectedDirectUrl ?: query.trim()
+                    val directSubtitle = if (detectedDirectUrl != null) {
+                        stringResource(R.string.open_site_label)
+                    } else {
+                        searchEngine.displayName
+                    }
                     SearchSuggestionRow(
-                        icon = Icons.Rounded.Search,
-                        title = query.trim(),
-                        subtitle = searchEngine.displayName,
+                        icon = if (detectedDirectUrl != null) Icons.Rounded.Language else Icons.Rounded.Search,
+                        title = directTitle,
+                        subtitle = directSubtitle,
                         onClick = {
                             if (settings.hapticsEnabled) {
                                 view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                             }
-                            onSubmit(query)
+                            onSubmit(detectedDirectUrl ?: query)
                         },
                         testTag = "direct_search_suggestion",
                         modifier = Modifier.animateItem(),
@@ -1263,6 +1350,7 @@ fun SearchPanelContent(
                     }
                 }
             }
+        }
         }
     }
 

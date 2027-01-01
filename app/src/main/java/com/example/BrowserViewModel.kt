@@ -63,8 +63,12 @@ class BrowserViewModel(
     )
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
 
-    private val _pendingCommand = MutableStateFlow<EngineCommand?>(null)
-    val pendingCommand: StateFlow<EngineCommand?> = _pendingCommand.asStateFlow()
+    private val _pendingCommands = MutableStateFlow<List<EngineCommand>>(emptyList())
+    val pendingCommands: StateFlow<List<EngineCommand>> = _pendingCommands.asStateFlow()
+
+    private fun enqueueCommand(command: EngineCommand) {
+        _pendingCommands.update { it + command }
+    }
 
     private val _favicons = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     val favicons: StateFlow<Map<String, Bitmap>> = _favicons.asStateFlow()
@@ -205,7 +209,7 @@ class BrowserViewModel(
                 )
             }
             if (!wasHome) {
-                _pendingCommand.value = EngineCommand.LoadUrl(currentId, resolvedUrl)
+                enqueueCommand(EngineCommand.LoadUrl(currentId, resolvedUrl))
             }
         }
         persistSession()
@@ -220,7 +224,7 @@ class BrowserViewModel(
     }
 
     fun clearSiteData(includeHistory: Boolean = false) {
-        _pendingCommand.value = EngineCommand.ClearSiteData(includeHistory = includeHistory)
+        enqueueCommand(EngineCommand.ClearSiteData(includeHistory = includeHistory))
         if (includeHistory) {
             viewModelScope.launch { repository.clearHistory() }
         }
@@ -236,17 +240,17 @@ class BrowserViewModel(
 
     fun updateSitePolicy(domain: String, transform: (SiteSecurityPolicy) -> SiteSecurityPolicy) {
         preferences.updateSitePolicy(domain, transform)
-        _pendingCommand.value = EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value)
+        enqueueCommand(EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value))
     }
 
     fun resetSitePolicy(domain: String) {
         preferences.resetSitePolicy(domain)
-        _pendingCommand.value = EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value)
+        enqueueCommand(EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value))
     }
 
     fun clearSitePolicies() {
         preferences.clearSitePolicies()
-        _pendingCommand.value = EngineCommand.UpdateSitePolicies(emptyMap())
+        enqueueCommand(EngineCommand.UpdateSitePolicies(emptyMap()))
     }
 
     fun dismissRedirectAlert(tabId: String) {
@@ -272,7 +276,7 @@ class BrowserViewModel(
                     allowLocation = policy.allowLocation || SitePermissionType.LOCATION in req.types,
                 )
             }
-            _pendingCommand.value = EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value)
+            enqueueCommand(EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value))
         }
         return req
     }
@@ -318,7 +322,7 @@ class BrowserViewModel(
         // Flush any previously closed tab whose 5-second undo window is now being superseded
         val previousPendingDestroy = pendingDestroyTabId
         if (previousPendingDestroy != null && previousPendingDestroy != tabId) {
-            _pendingCommand.value = EngineCommand.DestroyTab(previousPendingDestroy)
+            enqueueCommand(EngineCommand.DestroyTab(previousPendingDestroy))
         }
         // Keep this tab's WebView alive during the 5-second undo window so Undo restores instantly
         pendingDestroyTabId = tabId
@@ -347,13 +351,30 @@ class BrowserViewModel(
                 state.copy(
                     tabs = listOf(fresh),
                     activeTabId = fresh.id,
+                    splitScreen = null,
+                    readerModeTabId = if (state.readerModeTabId == tabId) null else state.readerModeTabId,
                     recentlyClosedTab = undoEntry,
                 )
             } else {
                 val nextActive = if (state.activeTabId == tabId) remaining.last().id else state.activeTabId
+                val split = state.splitScreen
+                val nextSplit = if (
+                    split != null && (
+                        split.secondaryTabId == tabId ||
+                            split.secondaryTabId == nextActive ||
+                            remaining.none { it.id == split.secondaryTabId } ||
+                            remaining.size < 2
+                        )
+                ) {
+                    null
+                } else {
+                    split
+                }
                 state.copy(
                     tabs = remaining,
                     activeTabId = nextActive,
+                    splitScreen = nextSplit,
+                    readerModeTabId = if (state.readerModeTabId == tabId) null else state.readerModeTabId,
                     recentlyClosedTab = undoEntry,
                 )
             }
@@ -377,12 +398,12 @@ class BrowserViewModel(
                 }
                 if (expiredTabId != null && pendingDestroyTabId == expiredTabId) {
                     pendingDestroyTabId = null
-                    _pendingCommand.value = EngineCommand.DestroyTab(expiredTabId)
+                    enqueueCommand(EngineCommand.DestroyTab(expiredTabId))
                 }
             }
         } else {
             pendingDestroyTabId = null
-            _pendingCommand.value = EngineCommand.DestroyTab(tabId)
+            enqueueCommand(EngineCommand.DestroyTab(tabId))
         }
         persistSession()
     }
@@ -394,9 +415,8 @@ class BrowserViewModel(
         if (pendingDestroyTabId == entry.tab.id) {
             pendingDestroyTabId = null
         }
-        val currentCmd = _pendingCommand.value
-        if (currentCmd is EngineCommand.DestroyTab && currentCmd.tabId == entry.tab.id) {
-            _pendingCommand.value = null
+        _pendingCommands.update { list ->
+            list.filterNot { it is EngineCommand.DestroyTab && it.tabId == entry.tab.id }
         }
         val restoredFav = lastClosedTabFavicon?.takeIf { it.first == entry.tab.id }?.second
         val replaceBlankId = lastAutoSpawnedBlankTabId
@@ -438,14 +458,14 @@ class BrowserViewModel(
         lastClosedTabFavicon = null
         lastAutoSpawnedBlankTabId = null
         if (destroyId != null) {
-            _pendingCommand.value = EngineCommand.DestroyTab(destroyId)
+            enqueueCommand(EngineCommand.DestroyTab(destroyId))
         }
         _uiState.update { it.copy(recentlyClosedTab = null) }
     }
 
     fun goHome() {
         val tabId = _uiState.value.activeTab.id
-        _pendingCommand.value = EngineCommand.DestroyTab(tabId)
+        enqueueCommand(EngineCommand.DestroyTab(tabId))
         _favicons.update { it - tabId }
         updateTab(tabId) {
             it.copy(
@@ -466,26 +486,28 @@ class BrowserViewModel(
     fun goBack() {
         val tab = _uiState.value.activeTab
         if (!tab.isHome && tab.canGoBack) {
-            _pendingCommand.value = EngineCommand.GoBack(tab.id)
+            enqueueCommand(EngineCommand.GoBack(tab.id))
         }
     }
 
     fun goForward() {
         val tab = _uiState.value.activeTab
         if (!tab.isHome && tab.canGoForward) {
-            _pendingCommand.value = EngineCommand.GoForward(tab.id)
+            enqueueCommand(EngineCommand.GoForward(tab.id))
         }
     }
 
     fun reloadOrStop() {
         val tab = _uiState.value.activeTab
         if (tab.isHome) return
-        _pendingCommand.value = if (tab.isLoading) {
-            EngineCommand.Stop(tab.id)
-        } else {
-            updateTab(tab.id) { it.copy(errorMessage = null) }
-            EngineCommand.Reload(tab.id)
-        }
+        enqueueCommand(
+            if (tab.isLoading) {
+                EngineCommand.Stop(tab.id)
+            } else {
+                updateTab(tab.id) { it.copy(errorMessage = null) }
+                EngineCommand.Reload(tab.id)
+            },
+        )
     }
 
     fun toggleDesktopMode() {
@@ -493,7 +515,7 @@ class BrowserViewModel(
         val next = !tab.isDesktopMode
         updateTab(tab.id) { it.copy(isDesktopMode = next) }
         if (!tab.isHome) {
-            _pendingCommand.value = EngineCommand.SetDesktopMode(tab.id, next)
+            enqueueCommand(EngineCommand.SetDesktopMode(tab.id, next))
         }
         persistSession()
     }
@@ -521,7 +543,7 @@ class BrowserViewModel(
                 )
             }
             _uiState.update { it.copy(activeSheet = ActiveSheet.NONE, isSearchExpanded = false) }
-            _pendingCommand.value = EngineCommand.LoadUrl(tab.id, targetUrl)
+            enqueueCommand(EngineCommand.LoadUrl(tab.id, targetUrl))
             persistSession()
         }
     }
@@ -549,6 +571,25 @@ class BrowserViewModel(
         if (cleanUrl.isBlank() || cleanUrl.startsWith("about:", ignoreCase = true)) return
         viewModelScope.launch {
             repository.addBookmark(cleanUrl, tab.title.ifBlank { tab.displayDomain.ifBlank { cleanUrl } })
+        }
+    }
+
+    fun addBookmarkUrl(rawInput: String, title: String = "") {
+        val state = _uiState.value
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return
+        val resolvedRaw = UrlResolver.resolveInput(trimmed, state.searchEngine)
+        val safeUrl = com.example.core.security.BrowserSecurity.sanitizeAndUpgradeUrl(
+            rawUrl = resolvedRaw,
+            httpsOnly = state.settings.httpsOnlyMode,
+        ) ?: return
+        val domain = try {
+            (Uri.parse(safeUrl).host ?: safeUrl).removePrefix("www.")
+        } catch (_: Exception) {
+            safeUrl
+        }
+        viewModelScope.launch {
+            repository.addBookmark(safeUrl, title.ifBlank { domain.ifBlank { safeUrl } })
         }
     }
 
@@ -846,8 +887,8 @@ class BrowserViewModel(
         preferences.setThemeMode(next)
     }
 
-    fun onCommandHandled() {
-        _pendingCommand.value = null
+    fun onCommandHandled(command: EngineCommand) {
+        _pendingCommands.update { list -> list.filterNot { it === command } }
     }
 
     // BrowserEngineCallbacks
@@ -888,7 +929,7 @@ class BrowserViewModel(
 
     override fun onRedirectChainDetected(tabId: String, alert: RedirectChainAlert) {
         preferences.revokePermissionsForDomains(alert.chainDomains)
-        _pendingCommand.value = EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value)
+        enqueueCommand(EngineCommand.UpdateSitePolicies(preferences.sitePolicies.value))
         updateTab(tabId) { it.copy(redirectAlert = alert) }
     }
 

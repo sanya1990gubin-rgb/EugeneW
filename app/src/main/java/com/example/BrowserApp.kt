@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -168,7 +169,13 @@ import com.example.features.effects.DownloadOrbFlyEvent
 import com.example.features.effects.DownloadOrbFlyOverlay
 import com.example.features.effects.FavoriteFlyEvent
 import com.example.features.effects.FavoriteWaveFlyOverlay
+import com.example.features.effects.FourFingerPinchInterceptor
+import com.example.features.effects.PinchSaveState
+import com.example.features.effects.PinchToPlusFlyEvent
+import com.example.features.effects.PinchToPlusFlyOverlay
 import com.example.features.home.InteractiveLogoCanvas
+import com.example.features.saved.SavedFaviconStore
+import com.example.features.saved.SavedSitesPullMorphOverlay
 import com.example.features.settings.DefaultBrowserHelper
 import com.example.features.settings.DefaultBrowserPromptDialog
 import com.example.features.settings.PermissionsPromptDialog
@@ -188,7 +195,7 @@ fun BrowserApp(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val pendingCommand by viewModel.pendingCommand.collectAsStateWithLifecycle()
+    val pendingCommands by viewModel.pendingCommands.collectAsStateWithLifecycle()
     val favicons by viewModel.favicons.collectAsStateWithLifecycle()
     val activeTab = state.activeTab
     val context = LocalContext.current
@@ -297,10 +304,15 @@ fun BrowserApp(
     val pixelBackState = remember { PixelBackState() }
     val isSingleHomeScreen = activeTab.isHome && state.splitScreen == null && !hasFloatingWindows
 
-    LaunchedEffect(state.tabs) {
+    LaunchedEffect(state.tabs, state.readerModeTabId) {
+        val validIds = state.tabs.map { it.id }.toSet()
         if (floatingWindows.isNotEmpty()) {
-            val validIds = state.tabs.map { it.id }.toSet()
             floatingWindows = floatingWindows.filter { it.tabId in validIds }
+        }
+        val activeReaderId = state.readerModeTabId
+        if (readerArticle != null && (activeReaderId == null || activeReaderId !in validIds)) {
+            readerArticle = null
+            if (activeReaderId != null) viewModel.setReaderModeTab(null)
         }
     }
     LaunchedEffect(deviceLayout.isTablet) {
@@ -416,6 +428,8 @@ fun BrowserApp(
 
     var dockPinState by remember { mutableStateOf(DockPinState.BAR) }
     var orbBackdropBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val dockLiveBackdropState = remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val dockLiveBackdropProvider = remember { { dockLiveBackdropState.value } }
     var updateState by remember {
         mutableStateOf<AppUpdateChecker.UpdateState>(AppUpdateChecker.UpdateState.Idle)
     }
@@ -643,6 +657,21 @@ fun BrowserApp(
         }
     }
 
+    LaunchedEffect(state.activeTabId, isSingleHomeScreen) {
+        if (sitePermissionsMenuVisible) sitePermissionsMenuVisible = false
+        if (linkMenuVisible) {
+            linkMenuVisible = false
+            linkMenuHoveredIndex = null
+        }
+        if (menuQuickSwipeVisible) {
+            menuQuickSwipeVisible = false
+            menuQuickSwipeHoveredIndex = null
+        }
+        if (isSingleHomeScreen) {
+            pixelBackState.progress.snapTo(0f)
+        }
+    }
+
     // Быстрый выбор вкладки через зажатие кнопки «Недавние» -> движение вверх -> влево/вправо
     var isTabsQuickScrubbing by remember { mutableStateOf(false) }
     var tabsQuickScrubStartPage by remember { mutableIntStateOf(0) }
@@ -666,12 +695,16 @@ fun BrowserApp(
             (dockPinState == DockPinState.BAR || state.settings.dockOrbBlurEnabled)
         if (!shouldCapture) {
             orbBackdropBitmap = null
+            dockLiveBackdropState.value = null
         } else if (!state.isAnyOverlayOpen && !isTabsQuickScrubbing) {
-            // Захватываем компактный буфер только при изменении страницы или активной загрузке
-            val minIntervalMs = if (dockPinState == DockPinState.BAR) 420L else 280L
-            val loadingIntervalMs = if (dockPinState == DockPinState.BAR) 1100L else 700L
+            val isBarDock = dockPinState == DockPinState.BAR
+            // Док с доменом: >= 24 fps (цель ~25–26 fps, чтение строго в draw-фазе -> 0 рекомпозиций)
+            val minIntervalMs = if (isBarDock) 38L else 280L
+            val activeLoopIntervalMs = if (isBarDock) 40L else 700L
+            val overlaySyncIntervalMs = 420L
             orbBlurLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                var lastCaptureMs = 0L
+                var lastCaptureStartMs = 0L
+                var lastOverlaySyncMs = 0L
                 val captureTabId = if (!activeTab.isHome) {
                     activeTab.id
                 } else {
@@ -682,11 +715,18 @@ fun BrowserApp(
                         ?: activeTab.id
                 }
                 val captureNow: () -> Boolean = {
+                    val startMs = android.os.SystemClock.uptimeMillis()
+                    lastCaptureStartMs = startMs
                     val bmp = webViewPool.captureSnapshot(captureTabId, scale = 0.16f)
                     if (bmp != null) {
-                        lastCaptureMs = android.os.SystemClock.uptimeMillis()
                         try {
-                            orbBackdropBitmap = bmp.asImageBitmap()
+                            val img = bmp.asImageBitmap()
+                            dockLiveBackdropState.value = img
+                            // Обновляем orbBackdropBitmap для оверлеев/меню лениво, чтобы не вызывать 25 рекомпозиций/с
+                            if (orbBackdropBitmap == null || startMs - lastOverlaySyncMs >= overlaySyncIntervalMs) {
+                                lastOverlaySyncMs = startMs
+                                orbBackdropBitmap = img
+                            }
                         } catch (_: Exception) {
                         }
                         true
@@ -699,21 +739,24 @@ fun BrowserApp(
                     delay(80L)
                     captureNow()
                 }
-                // Реагируем на скролл и загрузку страницы; на статичной странице CPU не тратится
+                // Мгновенно реагируем на скролл и загрузку страницы
                 launch {
                     webViewPool.visualRevision.collect {
-                        val elapsed = android.os.SystemClock.uptimeMillis() - lastCaptureMs
+                        val elapsed = android.os.SystemClock.uptimeMillis() - lastCaptureStartMs
                         if (elapsed < minIntervalMs) {
                             delay(minIntervalMs - elapsed)
                         }
                         captureNow()
                     }
                 }
-                if (activeTab.isLoading) {
+                // Для дока с доменом поддерживаем стабильные ~25 fps (видео, GIF, CSS-анимации, внутренний скролл)
+                if (isBarDock || activeTab.isLoading) {
                     while (true) {
-                        delay(loadingIntervalMs)
-                        val elapsed = android.os.SystemClock.uptimeMillis() - lastCaptureMs
-                        if (elapsed >= loadingIntervalMs) {
+                        val elapsedSinceStart = android.os.SystemClock.uptimeMillis() - lastCaptureStartMs
+                        val waitMs = (activeLoopIntervalMs - elapsedSinceStart).coerceAtLeast(16L)
+                        delay(waitMs)
+                        val elapsedAfterDelay = android.os.SystemClock.uptimeMillis() - lastCaptureStartMs
+                        if (elapsedAfterDelay >= activeLoopIntervalMs - 2L) {
                             captureNow()
                         }
                     }
@@ -740,6 +783,17 @@ fun BrowserApp(
     // Прогресс вытягивания кнопки НАСТРОЕК
     val settingsPullProgress = remember { Animatable(0f) }
     var settingsButtonCenterInRoot by remember { mutableStateOf(Offset.Zero) }
+
+    // Прогресс вытягивания сохранённых сайтов из кнопки «+» и 4-пальцевого жеста
+    val savedSitesPullProgress = remember { Animatable(0f) }
+    var plusButtonCenterInRoot by remember { mutableStateOf(Offset.Zero) }
+    val plusButtonBounce = remember { Animatable(1f) }
+    val pinchSaveState = remember { PinchSaveState() }
+    var pinchFlyEvent by remember { mutableStateOf<PinchToPlusFlyEvent?>(null) }
+
+    LaunchedEffect(state.activeTabId, isSingleHomeScreen) {
+        pinchSaveState.snapReset()
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val defaultBrowserLauncher = rememberLauncherForActivityResult(
@@ -857,6 +911,20 @@ fun BrowserApp(
         }
     }
 
+    val savedStripOpenSpring = remember {
+        androidx.compose.animation.core.spring<Float>(dampingRatio = 0.84f, stiffness = 340f)
+    }
+    val savedStripCloseSpring = remember {
+        androidx.compose.animation.core.spring<Float>(dampingRatio = 0.88f, stiffness = 390f)
+    }
+    LaunchedEffect(state.isSavedSitesOverlayOpen) {
+        val target = if (state.isSavedSitesOverlayOpen) 1f else 0f
+        if (kotlin.math.abs(savedSitesPullProgress.value - target) > 0.01f && !savedSitesPullProgress.isRunning) {
+            val spec = if (target == 1f) savedStripOpenSpring else savedStripCloseSpring
+            savedSitesPullProgress.animateTo(target, spec)
+        }
+    }
+
     val settlePullSheet: (Animatable<Float, *>, Float, ActiveSheet, Boolean) -> Unit = { anim, velocityY, sheet, isOpen ->
         val shouldOpen = when {
             velocityY < -360f -> true
@@ -907,20 +975,95 @@ fun BrowserApp(
         settlePullSheet(settingsPullProgress, velocityY, ActiveSheet.SETTINGS, state.isSettingsOverlayOpen)
     }
 
+    val savedStripExpandTravelPx = with(density) { 128.dp.toPx() }
+    val handleSavedSitesDragDelta: (Float) -> Unit = { dragAmount ->
+        scope.launch {
+            val next = (savedSitesPullProgress.value - dragAmount / savedStripExpandTravelPx).coerceIn(0f, 1.16f)
+            savedSitesPullProgress.snapTo(next)
+        }
+    }
+
+    val handleSavedSitesDragEnd: (Float) -> Unit = { velocityY ->
+        val progressVelocity = (-velocityY / savedStripExpandTravelPx).coerceIn(-6f, 6f)
+        val isOpen = state.isSavedSitesOverlayOpen
+        val shouldOpen = when {
+            velocityY < -320f -> true
+            velocityY > 320f -> false
+            isOpen -> savedSitesPullProgress.value >= 0.72f
+            else -> savedSitesPullProgress.value >= 0.28f
+        }
+        val spec = if (shouldOpen) savedStripOpenSpring else savedStripCloseSpring
+        if (shouldOpen) {
+            viewModel.openSheet(ActiveSheet.SAVED_SITES)
+            scope.launch {
+                savedSitesPullProgress.animateTo(1f, spec, initialVelocity = progressVelocity)
+            }
+        } else {
+            if (isOpen) viewModel.dismissOverlays()
+            scope.launch {
+                savedSitesPullProgress.animateTo(0f, spec, initialVelocity = progressVelocity)
+            }
+        }
+    }
+
+    val savedToPlusToast = context.getString(R.string.saved_sites_added_toast)
+    val alreadyInPlusToast = context.getString(R.string.saved_sites_already_toast)
+    val handleFourFingerPinchSave: (Float) -> Unit = { tiltZ ->
+        if (!activeTab.isHome && pinchFlyEvent == null) {
+            val alreadySaved = state.isCurrentUrlBookmarked
+            val snapshot = webViewPool.captureSnapshot(activeTab.id)
+            val currentFavicon = favicons[activeTab.id]
+            val currentPinchP = pinchSaveState.liveProgress.value.coerceIn(0f, 1f)
+            val handoffScale = (1f - 0.16f * currentPinchP).coerceIn(0.75f, 1f)
+            val handoffCornerDp = (30f * currentPinchP).coerceIn(0f, 36f)
+            if (!alreadySaved) {
+                viewModel.addCurrentToBookmarks()
+            }
+            if (currentFavicon != null && !currentFavicon.isRecycled) {
+                scope.launch { SavedFaviconStore.save(context, activeTab.url, currentFavicon) }
+            }
+            pinchFlyEvent = PinchToPlusFlyEvent(
+                snapshot = snapshot,
+                favicon = currentFavicon,
+                domain = activeTab.displayDomain,
+                title = activeTab.title,
+                targetInRoot = plusButtonCenterInRoot,
+                initialTiltZ = tiltZ,
+                initialScale = handoffScale,
+                initialCornerDp = handoffCornerDp,
+            )
+            // Плавно возвращаем живую страницу под уже закрывшим экран морфинг-слоем (без скачка)
+            scope.launch {
+                delay(120L)
+                pinchSaveState.snapReset()
+            }
+            Toast.makeText(
+                context,
+                if (alreadySaved) alreadyInPlusToast else savedToPlusToast,
+                Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            scope.launch { pinchSaveState.settleBack() }
+        }
+    }
+
     val selectRecentTabWithZoom: (String) -> Unit = { tabId ->
         if (openingTabsTabId == null) {
             openingTabsTabId = tabId
             viewModel.selectTab(tabId, dismiss = false)
             scope.launch {
-                openingTabsProgress.snapTo(0f)
-                openingTabsProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = EwMotion.enterTween(250),
-                )
-                viewModel.dismissOverlays()
-                tabsPullProgress.snapTo(0f)
-                openingTabsTabId = null
-                openingTabsProgress.snapTo(0f)
+                try {
+                    openingTabsProgress.snapTo(0f)
+                    openingTabsProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = EwMotion.enterTween(250),
+                    )
+                    viewModel.dismissOverlays()
+                    tabsPullProgress.snapTo(0f)
+                } finally {
+                    openingTabsTabId = null
+                    openingTabsProgress.snapTo(0f)
+                }
             }
         }
     }
@@ -962,25 +1105,39 @@ fun BrowserApp(
     }
 
     val handleToggleTabs: () -> Unit = {
+        openingTabsTabId = null
+        menuQuickSwipeVisible = false
+        menuQuickSwipeHoveredIndex = null
+        sitePermissionsMenuVisible = false
         if (state.isTabsOverlayOpen || tabsPullProgress.value > 0.5f) {
             viewModel.dismissOverlays()
         } else {
+            dockPinState = DockPinState.BAR
             viewModel.openSheet(ActiveSheet.TABS)
         }
     }
 
     val handleTogglePinnedTabs: () -> Unit = {
+        openingPinnedTabId = null
+        menuQuickSwipeVisible = false
+        menuQuickSwipeHoveredIndex = null
+        sitePermissionsMenuVisible = false
         if (state.isPinnedTabsOverlayOpen || pinnedPullProgress.value > 0.5f) {
             viewModel.dismissOverlays()
         } else {
+            dockPinState = DockPinState.BAR
             viewModel.openSheet(ActiveSheet.PINNED_TABS)
         }
     }
 
     val handleToggleSettings: () -> Unit = {
+        menuQuickSwipeVisible = false
+        menuQuickSwipeHoveredIndex = null
+        sitePermissionsMenuVisible = false
         if (state.isSettingsOverlayOpen || settingsPullProgress.value > 0.5f) {
             viewModel.dismissOverlays()
         } else {
+            dockPinState = DockPinState.BAR
             viewModel.openSheet(ActiveSheet.SETTINGS)
         }
     }
@@ -1015,6 +1172,16 @@ fun BrowserApp(
         }
     }
 
+    LaunchedEffect(webViewPool, pendingCommands) {
+        if (pendingCommands.isNotEmpty()) {
+            val snapshot = pendingCommands.toList()
+            for (cmd in snapshot) {
+                webViewPool.execute(cmd)
+                viewModel.onCommandHandled(cmd)
+            }
+        }
+    }
+
     DisposableEffect(webViewPool) {
         onDispose { webViewPool.destroyAll() }
     }
@@ -1023,10 +1190,37 @@ fun BrowserApp(
         derivedStateOf {
             tabsPullProgress.value > 0.05f ||
                 pinnedPullProgress.value > 0.05f ||
-                settingsPullProgress.value > 0.05f
+                settingsPullProgress.value > 0.05f ||
+                savedSitesPullProgress.value > 0.05f
         }
     }
     val anyOverlayOrPull = state.isAnyOverlayOpen || anyPullPastThreshold
+
+    val pinchInterceptor = remember { FourFingerPinchInterceptor() }
+    val hostActivity = remember(context) { context.findActivity() as? MainActivity }
+    val canFourFingerPinchSave = !activeTab.isHome &&
+        !anyOverlayOrPull &&
+        !hasFloatingWindows &&
+        pinchFlyEvent == null
+    DisposableEffect(hostActivity, pinchInterceptor) {
+        hostActivity?.fourFingerPinchInterceptor = pinchInterceptor
+        onDispose {
+            if (hostActivity?.fourFingerPinchInterceptor === pinchInterceptor) {
+                hostActivity.fourFingerPinchInterceptor = null
+            }
+            pinchInterceptor.reset()
+        }
+    }
+    SideEffect {
+        pinchInterceptor.enabled = canFourFingerPinchSave
+        pinchInterceptor.hapticsEnabled = state.settings.hapticsEnabled
+        pinchInterceptor.state = pinchSaveState
+        pinchInterceptor.viewProvider = { hostActivity?.window?.decorView }
+        pinchInterceptor.scope = scope
+        pinchInterceptor.onCommit = handleFourFingerPinchSave
+        pinchInterceptor.density = density.density
+        pinchInterceptor.screenWidthPx = hostActivity?.window?.decorView?.width?.toFloat()?.takeIf { it > 1f } ?: 1080f
+    }
 
     val handleQuickMenuAction: (QuickMenuAction) -> Unit = { action ->
         menuQuickSwipeVisible = false
@@ -1150,6 +1344,7 @@ fun BrowserApp(
                 scope.launch { tabsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
                 scope.launch { pinnedPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
                 scope.launch { settingsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
+                scope.launch { savedSitesPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
             }
             showCinematicIntro -> introDismissed = true
             isModalTutorial -> viewModel.completeTutorial()
@@ -1245,7 +1440,7 @@ fun BrowserApp(
         LocalDeviceLayoutInfo provides deviceLayout,
     ) {
     NaturalBlurHost(
-        isOverlayActive = state.isAnyOverlayOpen ||
+        isOverlayActive = (state.isAnyOverlayOpen && !state.isSavedSitesOverlayOpen) ||
             anyFrostedDialogOpen ||
             linkMenuVisible ||
             sitePermissionsMenuVisible ||
@@ -1302,6 +1497,7 @@ fun BrowserApp(
             scope.launch { tabsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
             scope.launch { pinnedPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
             scope.launch { settingsPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
+            scope.launch { savedSitesPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
         },
         captureForPills = isSingleHomeScreen,
         modifier = modifier.fillMaxSize(),
@@ -1313,8 +1509,8 @@ fun BrowserApp(
                     activeTabId = state.activeTabId,
                     settings = state.settings,
                     pool = webViewPool,
-                    pendingCommand = pendingCommand,
-                    onCommandHandled = viewModel::onCommandHandled,
+                    pendingCommand = null,
+                    onCommandHandled = {},
                     onBringToFront = { windowId ->
                         val maxZ = floatingWindows.maxOfOrNull { it.zIndex } ?: 0
                         val targetWin = floatingWindows.firstOrNull { it.id == windowId }
@@ -1410,8 +1606,8 @@ fun BrowserApp(
                             tab = activeTab,
                             settings = state.settings,
                             pool = webViewPool,
-                            pendingCommand = pendingCommand,
-                            onCommandHandled = viewModel::onCommandHandled,
+                            pendingCommand = null,
+                            onCommandHandled = {},
                             onRetry = viewModel::reloadOrStop,
                             sitePolicies = state.sitePolicies,
                             isDockVisible = dockPinState == DockPinState.BAR,
@@ -1443,6 +1639,8 @@ fun BrowserApp(
                             snapshotBackdrop = orbBackdropBitmap,
                             isHomePaused = isHomeOverlayCovered,
                             pixelBackState = pixelBackState,
+                            pinchSaveState = pinchSaveState,
+                            onFourFingerPinchSave = handleFourFingerPinchSave,
                             onEditGoogleQuery = { q ->
                                 viewModel.openSearch(prefillCurrentUrl = false, prefillOverride = q)
                             },
@@ -1513,15 +1711,18 @@ fun BrowserApp(
                     openingPinnedTabId = tabId
                     viewModel.selectTab(tabId, dismiss = false)
                     scope.launch {
-                        openingPinnedProgress.snapTo(0f)
-                        openingPinnedProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = EwMotion.enterTween(250),
-                        )
-                        viewModel.dismissOverlays()
-                        pinnedPullProgress.snapTo(0f)
-                        openingPinnedTabId = null
-                        openingPinnedProgress.snapTo(0f)
+                        try {
+                            openingPinnedProgress.snapTo(0f)
+                            openingPinnedProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = EwMotion.enterTween(250),
+                            )
+                            viewModel.dismissOverlays()
+                            pinnedPullProgress.snapTo(0f)
+                        } finally {
+                            openingPinnedTabId = null
+                            openingPinnedProgress.snapTo(0f)
+                        }
                     }
                 },
                 onTogglePinTab = viewModel::togglePinTab,
@@ -1572,6 +1773,37 @@ fun BrowserApp(
                 snapshotBackdrop = if (!isSingleHomeScreen) orbBackdropBitmap else null,
             )
 
+            // Компактная полоса сохранённых сайтов прямо над нижними кнопками (закруглённые логотипы)
+            SavedSitesPullMorphOverlay(
+                bookmarks = state.bookmarks,
+                progress = savedSitesPullProgress.value,
+                plusButtonCenterInRoot = plusButtonCenterInRoot,
+                isHomeOrigin = isSingleHomeScreen,
+                hapticsEnabled = state.settings.hapticsEnabled,
+                tabs = state.tabs,
+                favicons = favicons,
+                onDragDelta = handleSavedSitesDragDelta,
+                onDragEnd = handleSavedSitesDragEnd,
+                onOpenUrl = { url ->
+                    viewModel.dismissOverlays()
+                    scope.launch { savedSitesPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
+                    viewModel.submitSearch(rawInput = url, openInNewTab = false)
+                },
+                onAddSite = { rawInput ->
+                    viewModel.addBookmarkUrl(rawInput)
+                },
+                onDeleteSite = { url ->
+                    viewModel.deleteBookmark(url)
+                    val remaining = state.bookmarks.map { it.url }.filterNot { it == url }
+                    scope.launch { SavedFaviconStore.removeIfUnused(context, url, remaining) }
+                },
+                onDismiss = {
+                    viewModel.dismissOverlays()
+                    scope.launch { savedSitesPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
+                },
+                snapshotBackdrop = if (!isSingleHomeScreen) orbBackdropBitmap else null,
+            )
+
             // Единый нижний док + персонализируемые кнопки главного экрана
             if (!hasFloatingWindows || state.isSearchExpanded) {
             MorphingDock(
@@ -1580,14 +1812,18 @@ fun BrowserApp(
                 isTabsOverlayOpen = state.isTabsOverlayOpen ||
                     state.isPinnedTabsOverlayOpen ||
                     state.isSettingsOverlayOpen ||
+                    state.isSavedSitesOverlayOpen ||
                     anyPullPastThreshold,
                 tabsPullProgress = tabsPullProgress.value,
                 pinnedPullProgress = pinnedPullProgress.value,
                 settingsPullProgress = settingsPullProgress.value,
                 tabsButtonBounceScale = tabsButtonBounce.value,
+                savedSitesPullProgress = savedSitesPullProgress.value,
+                plusButtonBounceScale = plusButtonBounce.value,
                 urlPillAlpha = 1f,
                 searchPillAlpha = 1f,
                 orbBackdropBitmap = orbBackdropBitmap,
+                orbBackdropProvider = dockLiveBackdropProvider,
                 hasUpdateAvailable = updateState is AppUpdateChecker.UpdateState.UpdateAvailable,
                 downloadProgressMap = downloadProgressMap,
                 hasActiveDownloads = hasActiveDownloads,
@@ -1598,6 +1834,13 @@ fun BrowserApp(
                 onUrlPillBoundsChanged = { bounds -> compactUrlPillBounds = bounds },
                 onSearchPillBoundsChanged = { bounds -> expandedSearchPillBounds = bounds },
                 onPlusButtonBoundsChanged = { bounds -> plusButtonBounds = bounds },
+                onPlusButtonPositioned = { center -> plusButtonCenterInRoot = center },
+                onSavedSitesDragDelta = handleSavedSitesDragDelta,
+                onSavedSitesDragEnd = handleSavedSitesDragEnd,
+                onDismissSavedSites = {
+                    viewModel.dismissOverlays()
+                    scope.launch { savedSitesPullProgress.animateTo(0f, EwMotion.PullMorphCloseSpring) }
+                },
                 onDockPinStateChange = { dockPinState = it },
                 onTabsButtonPositioned = { center -> tabsButtonCenterInRoot = center },
                 onMenuButtonPositioned = { center -> menuButtonCenterInRoot = center },
@@ -1688,7 +1931,15 @@ fun BrowserApp(
                 onDeleteDownload = viewModel::deleteDownloadItem,
                 onClearDownloads = viewModel::clearDownloads,
                 onClearSiteData = viewModel::clearSiteData,
-                onOpenMenu = { viewModel.openSheet(ActiveSheet.MENU) },
+                onOpenMenu = {
+                    menuQuickSwipeVisible = false
+                    menuQuickSwipeHoveredIndex = null
+                    sitePermissionsMenuVisible = false
+                    linkMenuVisible = false
+                    linkMenuHoveredIndex = null
+                    dockPinState = DockPinState.BAR
+                    viewModel.openSheet(ActiveSheet.MENU)
+                },
                 onBack = viewModel::goBack,
                 onForward = viewModel::goForward,
                 onReloadOrStop = viewModel::reloadOrStop,
@@ -1865,6 +2116,23 @@ fun BrowserApp(
                 },
                 onFinished = {
                     favoriteFlyEvent = null
+                },
+            )
+
+            // Иммерсивный вылет всего экрана сайта с лёгким 3D-наклоном в кнопку «+» (жест 4 пальцами)
+            PinchToPlusFlyOverlay(
+                event = pinchFlyEvent,
+                onLandingBounce = {
+                    if (state.settings.hapticsEnabled) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                    scope.launch {
+                        plusButtonBounce.snapTo(1.26f)
+                        plusButtonBounce.animateTo(1f, EwMotion.BounceSpringFloat)
+                    }
+                },
+                onFinished = {
+                    pinchFlyEvent = null
                 },
             )
 
@@ -2221,13 +2489,16 @@ fun BrowserApp(
                 if (!isSavingImage) {
                     isSavingImage = true
                     scope.launch {
-                        val result = ImageDownloader.saveImageToGallery(
-                            context = context,
-                            imageUrl = targetUrl,
-                            pageUrl = req.sourcePageUrl,
-                            userAgent = req.userAgent,
-                        )
-                        isSavingImage = false
+                        val result = try {
+                            ImageDownloader.saveImageToGallery(
+                                context = context,
+                                imageUrl = targetUrl,
+                                pageUrl = req.sourcePageUrl,
+                                userAgent = req.userAgent,
+                            )
+                        } finally {
+                            isSavingImage = false
+                        }
                         when (result) {
                             is ImageDownloadResult.Success -> {
                                 val origin = req.originInRoot
@@ -2270,13 +2541,16 @@ fun BrowserApp(
                 if (!isSharingImage) {
                     isSharingImage = true
                     scope.launch {
-                        val shared = ImageDownloader.prepareShareImageUri(
-                            context = context,
-                            imageUrl = targetUrl,
-                            pageUrl = req.sourcePageUrl,
-                            userAgent = req.userAgent,
-                        )
-                        isSharingImage = false
+                        val shared = try {
+                            ImageDownloader.prepareShareImageUri(
+                                context = context,
+                                imageUrl = targetUrl,
+                                pageUrl = req.sourcePageUrl,
+                                userAgent = req.userAgent,
+                            )
+                        } finally {
+                            isSharingImage = false
+                        }
                         if (shared != null) {
                             val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                                 type = shared.second
@@ -2386,29 +2660,32 @@ fun BrowserApp(
                             scope.launch {
                                 var lastSuccess: ImageDownloadResult.Success? = null
                                 var okCount = 0
-                                for (url in selectedUrls) {
-                                    val res = ImageDownloader.saveImageToGallery(
-                                        context = context,
-                                        imageUrl = url,
-                                        pageUrl = activeTab.url,
-                                        userAgent = currentUa,
-                                    )
-                                    if (res is ImageDownloadResult.Success) {
-                                        okCount++
-                                        lastSuccess = res
-                                        if (BrowserSecurity.isSafeWebUrl(res.sourceUrl)) {
-                                            viewModel.onDownloadStarted(
-                                                url = res.sourceUrl,
-                                                fileName = res.fileName,
-                                                mimeType = res.mimeType,
-                                                contentLength = res.sizeBytes,
-                                                systemDownloadId = -1L,
-                                            )
+                                try {
+                                    for (url in selectedUrls) {
+                                        val res = ImageDownloader.saveImageToGallery(
+                                            context = context,
+                                            imageUrl = url,
+                                            pageUrl = activeTab.url,
+                                            userAgent = currentUa,
+                                        )
+                                        if (res is ImageDownloadResult.Success) {
+                                            okCount++
+                                            lastSuccess = res
+                                            if (BrowserSecurity.isSafeWebUrl(res.sourceUrl)) {
+                                                viewModel.onDownloadStarted(
+                                                    url = res.sourceUrl,
+                                                    fileName = res.fileName,
+                                                    mimeType = res.mimeType,
+                                                    contentLength = res.sizeBytes,
+                                                    systemDownloadId = -1L,
+                                                )
+                                            }
                                         }
+                                        batchSavedCount++
                                     }
-                                    batchSavedCount++
+                                } finally {
+                                    isBatchSavingImages = false
                                 }
-                                isBatchSavingImages = false
                                 if (lastSuccess != null) {
                                     pageImagesSheetVisible = false
                                     downloadJustStartedPulse = true

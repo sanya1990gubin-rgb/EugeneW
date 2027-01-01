@@ -217,6 +217,7 @@ enum class ActiveSheet {
     MENU,
     SETTINGS,
     CLIPPINGS,
+    SAVED_SITES,
 }
 
 enum class TutorialStep {
@@ -437,28 +438,124 @@ data class BrowserUiState(
 
     val isClippingsOverlayOpen: Boolean
         get() = activeSheet == ActiveSheet.CLIPPINGS
+
+    val isSavedSitesOverlayOpen: Boolean
+        get() = activeSheet == ActiveSheet.SAVED_SITES
 }
 
 object UrlResolver {
-    fun resolveInput(raw: String, searchEngine: SearchEngine): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return ""
+    private val embeddedHttpUrlRegex = Regex(
+        pattern = """(?i)https?://[^\s"'<>()\[\]{}«»]+""",
+    )
+    private val bareDomainRegex = Regex(
+        pattern = """^(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+[\p{L}]{2,24}(?::\d{1,5})?(?:[/?#][^\s]*)?$""",
+    )
+    private val localOrIpRegex = Regex(
+        pattern = """^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?(?:[/?#][^\s]*)?$""",
+        option = RegexOption.IGNORE_CASE,
+    )
 
-        val lower = trimmed.lowercase()
-        if (lower.startsWith("http://") || lower.startsWith("https://")) {
-            return trimmed
+    /**
+     * Удаляет невидимые/управляющие/BiDi-символы, которые часто попадают из буфера обмена
+     * (Telegram, WhatsApp, Chrome и т.д.), и нормализует переносы строк в обычные пробелы.
+     */
+    fun cleanClipboardText(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            when {
+                ch == '\r' || ch == '\n' || ch == '\t' || ch == '\u00A0' -> sb.append(' ')
+                ch == '\u200B' || ch == '\u200C' || ch == '\u200D' ||
+                    ch == '\u200E' || ch == '\u200F' || ch == '\u2060' ||
+                    ch == '\uFEFF' || ch in '\u202A'..'\u202E' ||
+                    ch in '\u2066'..'\u2069' -> Unit
+                ch.isISOControl() -> Unit
+                else -> sb.append(ch)
+            }
         }
+        return sb.toString().trim()
+    }
 
-        val hasWhitespace = trimmed.any { it.isWhitespace() }
-        val looksLikeLocalHost = lower.startsWith("localhost") || lower.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?(/.*)?$"))
-        val looksLikeDomain = !hasWhitespace &&
-            (looksLikeLocalHost || (trimmed.contains('.') && Patterns.WEB_URL.matcher(trimmed).matches()))
+    private fun stripSurroundingWrappers(value: String): String {
+        var s = value.trim()
+        while (s.length >= 2) {
+            val first = s.first()
+            val last = s.last()
+            val wrapped = (first == '"' && last == '"') ||
+                (first == '\'' && last == '\'') ||
+                (first == '(' && last == ')') ||
+                (first == '[' && last == ']') ||
+                (first == '<' && last == '>') ||
+                (first == '«' && last == '»')
+            if (wrapped) {
+                s = s.substring(1, s.length - 1).trim()
+            } else {
+                break
+            }
+        }
+        while (s.endsWith(',') || s.endsWith(';') || (s.endsWith('.') && !s.endsWith(".."))) {
+            s = s.dropLast(1)
+        }
+        return s
+    }
 
-        return if (looksLikeDomain) {
-            val scheme = if (looksLikeLocalHost) "http://" else "https://"
-            "$scheme$trimmed"
+    private fun normalizeHttpScheme(url: String): String {
+        val idx = url.indexOf("://")
+        if (idx <= 0) return url
+        val scheme = url.substring(0, idx).lowercase()
+        return if (scheme == "http" || scheme == "https") {
+            scheme + url.substring(idx)
         } else {
-            searchEngine.buildSearchUrl(trimmed)
+            url
         }
+    }
+
+    /**
+     * Если пользователь ввёл или вставил ссылку (включая ссылку внутри текста из мессенджера,
+     * с переносами строк, кавычками, www., кириллическим доменом и т.д.) — возвращает готовый URL.
+     * Иначе возвращает null (обычный поисковый запрос).
+     */
+    fun extractDirectUrlOrNull(raw: String): String? {
+        val cleaned = cleanClipboardText(raw)
+        if (cleaned.isEmpty()) return null
+
+        val unwrapped = stripSurroundingWrappers(cleaned)
+        val lower = unwrapped.lowercase()
+
+        // 1. Явная ссылка http:// или https:// (в начале строки)
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            val firstToken = embeddedHttpUrlRegex.find(unwrapped)?.value ?: unwrapped.substringBefore(' ')
+            val sanitized = stripSurroundingWrappers(firstToken)
+            return normalizeHttpScheme(sanitized).replace(" ", "%20")
+        }
+
+        // 2. Вставленный текст, содержащий ссылку (например: «Смотри https://youtu.be/...»)
+        val embedded = embeddedHttpUrlRegex.find(cleaned)?.value
+        if (embedded != null) {
+            val sanitized = stripSurroundingWrappers(embedded)
+            return normalizeHttpScheme(sanitized).replace(" ", "%20")
+        }
+
+        // 3. Одиночный домен без схемы (если нет пробелов)
+        if (unwrapped.none { it.isWhitespace() }) {
+            val candidate = unwrapped
+            if (localOrIpRegex.matches(candidate)) {
+                return "http://$candidate"
+            }
+            if (lower.startsWith("www.") && candidate.contains('.')) {
+                return "https://$candidate"
+            }
+            val matchesPattern = candidate.contains('.') &&
+                (bareDomainRegex.matches(candidate) || Patterns.WEB_URL.matcher(candidate).matches())
+            if (matchesPattern) {
+                return "https://$candidate"
+            }
+        }
+        return null
+    }
+
+    fun resolveInput(raw: String, searchEngine: SearchEngine): String {
+        val cleaned = cleanClipboardText(raw)
+        if (cleaned.isEmpty()) return ""
+        return extractDirectUrlOrNull(cleaned) ?: searchEngine.buildSearchUrl(cleaned)
     }
 }

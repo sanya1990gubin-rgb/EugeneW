@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -33,6 +34,17 @@ class MainActivity : FragmentActivity() {
     private var isAppLocked by mutableStateOf(false)
     private var lockErrorMessage by mutableStateOf<String?>(null)
     private var leftForeground = false
+    internal var fourFingerPinchInterceptor: com.example.features.effects.FourFingerPinchInterceptor? = null
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val interceptor = fourFingerPinchInterceptor
+        if (!isAppLocked && interceptor != null) {
+            if (interceptor.onDispatchTouchEvent(ev) { cancelEv -> super.dispatchTouchEvent(cancelEv) }) {
+                return true
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
