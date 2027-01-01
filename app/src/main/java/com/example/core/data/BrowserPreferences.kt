@@ -99,6 +99,8 @@ class BrowserPreferences(context: Context) {
         edgeGesturesEnabled = prefs.getBoolean(KEY_EDGE_GESTURES, true),
         dotPullRefreshEnabled = prefs.getBoolean(KEY_DOT_PULL_REFRESH, true),
         linkPeekEnabled = prefs.getBoolean(KEY_LINK_PEEK, true),
+        customGoogleUiEnabled = prefs.getBoolean(KEY_CUSTOM_GOOGLE_UI, false),
+        betaUnlocked = prefs.getBoolean(KEY_BETA_UNLOCKED, false),
         gyroLogoPerspectiveEnabled = prefs.getBoolean(KEY_GYRO_LOGO_PERSPECTIVE, true),
         allowSiteCamera = prefs.getBoolean(KEY_ALLOW_SITE_CAMERA, false),
         allowSiteMic = prefs.getBoolean(KEY_ALLOW_SITE_MIC, false),
@@ -162,6 +164,8 @@ class BrowserPreferences(context: Context) {
             .putBoolean(KEY_EDGE_GESTURES, next.edgeGesturesEnabled)
             .putBoolean(KEY_DOT_PULL_REFRESH, next.dotPullRefreshEnabled)
             .putBoolean(KEY_LINK_PEEK, next.linkPeekEnabled)
+            .putBoolean(KEY_CUSTOM_GOOGLE_UI, next.customGoogleUiEnabled)
+            .putBoolean(KEY_BETA_UNLOCKED, next.betaUnlocked)
             .putBoolean(KEY_GYRO_LOGO_PERSPECTIVE, next.gyroLogoPerspectiveEnabled)
             .putBoolean(KEY_ALLOW_SITE_CAMERA, next.allowSiteCamera)
             .putBoolean(KEY_ALLOW_SITE_MIC, next.allowSiteMic)
@@ -502,6 +506,8 @@ class BrowserPreferences(context: Context) {
         const val KEY_EDGE_GESTURES = "edge_gestures_enabled"
         const val KEY_DOT_PULL_REFRESH = "dot_pull_refresh_enabled"
         const val KEY_LINK_PEEK = "link_peek_enabled"
+        const val KEY_CUSTOM_GOOGLE_UI = "custom_google_ui_enabled"
+        const val KEY_BETA_UNLOCKED = "beta_unlocked"
         const val KEY_CLIPPINGS_JSON = "clippings_shelf_json"
     }
 }

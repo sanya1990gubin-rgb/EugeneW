@@ -188,6 +188,7 @@ fun SearchPanelContent(
     dragHandleModifier: Modifier,
     searchPillAlpha: Float = 1f,
     revealProgress: Float = 1f,
+    revealProgressProvider: (() -> Float)? = null,
     isRevealed: Boolean = true,
     onSearchPillBoundsChanged: (Rect) -> Unit = {},
     onQueryChange: (String) -> Unit,
@@ -232,11 +233,8 @@ fun SearchPanelContent(
     val currentOnLinkHoldDragPosition by rememberUpdatedState(onLinkHoldDragPosition)
     val currentOnLinkHoldRelease by rememberUpdatedState(onLinkHoldRelease)
     val currentIsLinkHoldMenuOpen by rememberUpdatedState(isLinkHoldMenuOpen)
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val currentImeBottomPx by rememberUpdatedState(imeBottomPx)
     val isKeyboardOpenNow: () -> Boolean = {
-        currentImeBottomPx > 0 ||
-            (ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true)
+        ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
     }
     val currentIsKeyboardOpen by rememberUpdatedState(isKeyboardOpenNow)
     val fieldInteraction = remember { MutableInteractionSource() }
@@ -304,6 +302,7 @@ fun SearchPanelContent(
 
     LaunchedEffect(isRevealed) {
         if (isRevealed && !currentIsLinkHoldMenuOpen) {
+            kotlinx.coroutines.delay(130L)
             try {
                 focusRequester.requestFocus()
                 keyboardController?.show()
@@ -371,49 +370,65 @@ fun SearchPanelContent(
         ThemeMode.DARK -> stringResource(R.string.theme_dark)
     }
 
-    val quickActions = buildList {
-        add(QuickDeckAction("settings", Icons.Rounded.Settings, settingsStr, "quick_settings_chip") {
-            tick(); onOpenSettings()
-        })
-        add(
-            QuickDeckAction(
-                key = "theme",
-                icon = if (themeMode == ThemeMode.DARK) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                label = themeStr,
-                testTag = "quick_theme_chip",
-            ) { tick(); onCycleTheme() },
-        )
-        if (history.isNotEmpty()) {
-            add(QuickDeckAction("clear_history", Icons.Rounded.DeleteOutline, clearHistoryStr, "search_clear_history_chip") {
-                tick(); onClearHistory()
+    val hasHistory = history.isNotEmpty()
+    val quickActions = remember(
+        settingsStr,
+        themeMode,
+        themeStr,
+        hasHistory,
+        clearHistoryStr,
+        isHomeTab,
+        translateStr,
+        downloadsStr,
+        historyStr,
+        tabsStr,
+        newTabStr,
+        bookmarksStr,
+    ) {
+        buildList {
+            add(QuickDeckAction("settings", Icons.Rounded.Settings, settingsStr, "quick_settings_chip") {
+                tick(); onOpenSettings()
+            })
+            add(
+                QuickDeckAction(
+                    key = "theme",
+                    icon = if (themeMode == ThemeMode.DARK) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    label = themeStr,
+                    testTag = "quick_theme_chip",
+                ) { tick(); onCycleTheme() },
+            )
+            if (hasHistory) {
+                add(QuickDeckAction("clear_history", Icons.Rounded.DeleteOutline, clearHistoryStr, "search_clear_history_chip") {
+                    tick(); onClearHistory()
+                })
+            }
+            if (!isHomeTab) {
+                add(QuickDeckAction("translate", Icons.Rounded.Translate, translateStr, "quick_translate_chip") {
+                    tick(); onTranslatePage()
+                })
+            }
+            add(QuickDeckAction("downloads", Icons.Rounded.Download, downloadsStr, "quick_downloads_chip") {
+                tick(); onOpenDownloads()
+            })
+            add(QuickDeckAction("history", Icons.Rounded.History, historyStr, "quick_history_chip") {
+                tick(); onOpenHistory()
+            })
+            add(QuickDeckAction("tabs", Icons.Rounded.Tab, tabsStr, "quick_tabs_chip") {
+                tick(); onOpenTabs()
+            })
+            add(QuickDeckAction("new_tab", Icons.Rounded.Add, newTabStr, "quick_new_tab_chip") {
+                tick(); onNewTab()
+            })
+            add(QuickDeckAction("groups", Icons.Rounded.Group, "Группы", "quick_groups_chip") {
+                tick(); onOpenGroups()
+            })
+            add(QuickDeckAction("nearby", Icons.Rounded.Nfc, "Рядом", "quick_nearby_share_chip") {
+                tick(); onOpenNearbyReceive()
+            })
+            add(QuickDeckAction("bookmarks", Icons.Rounded.Bookmark, bookmarksStr, "quick_bookmarks_chip") {
+                tick(); onOpenBookmarks()
             })
         }
-        if (!isHomeTab) {
-            add(QuickDeckAction("translate", Icons.Rounded.Translate, translateStr, "quick_translate_chip") {
-                tick(); onTranslatePage()
-            })
-        }
-        add(QuickDeckAction("downloads", Icons.Rounded.Download, downloadsStr, "quick_downloads_chip") {
-            tick(); onOpenDownloads()
-        })
-        add(QuickDeckAction("history", Icons.Rounded.History, historyStr, "quick_history_chip") {
-            tick(); onOpenHistory()
-        })
-        add(QuickDeckAction("tabs", Icons.Rounded.Tab, tabsStr, "quick_tabs_chip") {
-            tick(); onOpenTabs()
-        })
-        add(QuickDeckAction("new_tab", Icons.Rounded.Add, newTabStr, "quick_new_tab_chip") {
-            tick(); onNewTab()
-        })
-        add(QuickDeckAction("groups", Icons.Rounded.Group, "Группы", "quick_groups_chip") {
-            tick(); onOpenGroups()
-        })
-        add(QuickDeckAction("nearby", Icons.Rounded.Nfc, "Рядом", "quick_nearby_share_chip") {
-            tick(); onOpenNearbyReceive()
-        })
-        add(QuickDeckAction("bookmarks", Icons.Rounded.Bookmark, bookmarksStr, "quick_bookmarks_chip") {
-            tick(); onOpenBookmarks()
-        })
     }
 
     val newTabIndex = quickActions.indexOfFirst { it.key == "new_tab" }.coerceAtLeast(0)
@@ -455,17 +470,17 @@ fun SearchPanelContent(
             }
     }
 
-    val revealAlpha = revealProgress.coerceIn(0f, 1f)
-
+    val revealShiftPx = with(density) { 18.dp.toPx() }
     Column(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                alpha = revealAlpha
-                val s = 0.94f + 0.06f * revealProgress
+                val p = (revealProgressProvider?.invoke() ?: revealProgress).coerceIn(0f, 1.15f)
+                alpha = p.coerceIn(0f, 1f)
+                val s = 0.95f + 0.05f * p
                 scaleX = s
                 scaleY = s
-                translationY = (1f - revealProgress) * with(density) { 20.dp.toPx() }
+                translationY = (1f - p) * revealShiftPx
             }
             .padding(top = 12.dp, bottom = 12.dp),
     ) {
@@ -830,7 +845,11 @@ fun SearchPanelContent(
                                     .minimumInteractiveComponentSize()
                                     .size(width = 48.dp, height = 48.dp)
                                     .graphicsLayer {
-                                        compositingStrategy = CompositingStrategy.Offscreen
+                                        compositingStrategy = if (goDragBlurAlpha > 0.01f) {
+                                            CompositingStrategy.Offscreen
+                                        } else {
+                                            CompositingStrategy.Auto
+                                        }
                                     }
                                     .drawWithContent {
                                         drawContent()
@@ -1073,7 +1092,7 @@ fun SearchPanelContent(
                 state = pagerState,
                 contentPadding = PaddingValues(horizontal = 92.dp),
                 pageSpacing = if (settings.immersiveCardsEnabled) (-8).dp else 10.dp,
-                beyondViewportPageCount = 2,
+                beyondViewportPageCount = 1,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(68.dp)

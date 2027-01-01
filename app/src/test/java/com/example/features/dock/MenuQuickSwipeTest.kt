@@ -42,4 +42,22 @@ class MenuQuickSwipeTest {
         assertNull(resolveQuickMenuHoveredIndex(Offset(210f, 400f), bounds)) // below menu
         assertNull(resolveQuickMenuHoveredIndex(Offset(210f, 224f), emptyList()))
     }
+
+    @Test
+    fun computeQuickMenuFallbackBounds_producesContiguousRowsMatchingHitTest() {
+        val fallback = computeQuickMenuFallbackBounds(
+            itemCount = 4,
+            cardLeftPx = 100f,
+            cardTopPx = 500f,
+            cardWidthPx = 228f,
+            rowHeightPx = 48f,
+            innerPaddingPx = 8f,
+        )
+        assertEquals(4, fallback.size)
+        assertEquals(508f, fallback[0].top, 0.01f)
+        assertEquals(556f, fallback[0].bottom, 0.01f)
+        assertEquals(fallback[0].bottom, fallback[1].top, 0.01f)
+        assertEquals(0, resolveQuickMenuHoveredIndex(Offset(200f, 520f), fallback))
+        assertEquals(3, resolveQuickMenuHoveredIndex(Offset(200f, 675f), fallback))
+    }
 }

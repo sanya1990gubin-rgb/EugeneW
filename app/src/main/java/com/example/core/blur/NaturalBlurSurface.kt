@@ -261,31 +261,41 @@ fun NaturalBlurHost(
                     if (canCaptureBackdrop && graphicsLayer != null && blurredBackdropLayer != null) {
                         Modifier.drawWithContent {
                             if (size.width > 0f && size.height > 0f) {
-                                graphicsLayer.record {
-                                    this@drawWithContent.drawContent()
-                                }
-                                if (!backdropState.isOverlayBlurActive) {
-                                    val scaledW = (size.width * BACKDROP_BLUR_DOWNSCALE)
-                                        .roundToInt()
-                                        .coerceAtLeast(1)
-                                    val scaledH = (size.height * BACKDROP_BLUR_DOWNSCALE)
-                                        .roundToInt()
-                                        .coerceAtLeast(1)
-                                    blurredBackdropLayer.record(
-                                        size = IntSize(scaledW, scaledH),
-                                    ) {
-                                        scale(
-                                            scaleX = BACKDROP_BLUR_DOWNSCALE,
-                                            scaleY = BACKDROP_BLUR_DOWNSCALE,
-                                            pivot = Offset.Zero,
-                                        ) {
-                                            drawLayer(graphicsLayer)
-                                        }
+                                val overlayActive = backdropState.isOverlayBlurActive
+                                if (!overlayActive || !backdropState.hasRecordedFrame) {
+                                    graphicsLayer.record {
+                                        this@drawWithContent.drawContent()
                                     }
-                                    backdropState.hasBlurredFrame = true
+                                    if (!overlayActive) {
+                                        val scaledW = (size.width * BACKDROP_BLUR_DOWNSCALE)
+                                            .roundToInt()
+                                            .coerceAtLeast(1)
+                                        val scaledH = (size.height * BACKDROP_BLUR_DOWNSCALE)
+                                            .roundToInt()
+                                            .coerceAtLeast(1)
+                                        blurredBackdropLayer.record(
+                                            size = IntSize(scaledW, scaledH),
+                                        ) {
+                                            scale(
+                                                scaleX = BACKDROP_BLUR_DOWNSCALE,
+                                                scaleY = BACKDROP_BLUR_DOWNSCALE,
+                                                pivot = Offset.Zero,
+                                            ) {
+                                                drawLayer(graphicsLayer)
+                                            }
+                                        }
+                                        backdropState.hasBlurredFrame = true
+                                    }
+                                    backdropState.hasRecordedFrame = true
                                 }
-                                backdropState.hasRecordedFrame = true
-                                drawLayer(graphicsLayer)
+                                if (overlayActive && backdropState.hasBlurredFrame) {
+                                    val upscale = 1f / BACKDROP_BLUR_DOWNSCALE
+                                    scale(scaleX = upscale, scaleY = upscale, pivot = Offset.Zero) {
+                                        drawLayer(blurredBackdropLayer)
+                                    }
+                                } else {
+                                    drawLayer(graphicsLayer)
+                                }
                             } else {
                                 drawContent()
                             }

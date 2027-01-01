@@ -1,7 +1,9 @@
 package com.example.features.clippings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -65,12 +67,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurSurface
 import com.example.core.model.AnimationMode
 import com.example.core.model.ClippingItem
+import com.example.core.motion.EwMotion
 import com.example.core.motion.LocalEffectiveAnimationMode
 import com.example.core.motion.MotionProfile
+import kotlinx.coroutines.launch
 
 data class ClippingFlyEvent(
     val id: Long = System.nanoTime(),
@@ -151,14 +159,49 @@ fun ClippingsShelfOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val animationMode = LocalEffectiveAnimationMode.current
+    val sheetProgress = remember { Animatable(if (animationMode == AnimationMode.OFF) 1f else 0f) }
+    var isDismissing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(animationMode) {
+        if (animationMode == AnimationMode.OFF) {
+            sheetProgress.snapTo(1f)
+        } else {
+            sheetProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = 340f),
+            )
+        }
+    }
+
+    val animateDismiss: () -> Unit = {
+        if (!isDismissing) {
+            isDismissing = true
+            if (animationMode == AnimationMode.OFF) {
+                onDismiss()
+            } else {
+                scope.launch {
+                    sheetProgress.animateTo(0f, EwMotion.exitTween(150))
+                    onDismiss()
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = true) {
+        animateDismiss()
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.28f))
+            .background(Color.Black.copy(alpha = 0.28f * sheetProgress.value.coerceIn(0f, 1f)))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onDismiss,
+                onClick = animateDismiss,
             )
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -171,6 +214,7 @@ fun ClippingsShelfOverlay(
     ) {
         val isTabletShelf = com.example.core.ui.LocalDeviceLayoutInfo.current.isTablet
         val sheetHeight = (maxHeight * 0.72f).coerceIn(280.dp, 620.dp)
+        val risePx = with(density) { 46.dp.toPx() }
         NaturalBlurSurface(
             shape = RoundedCornerShape(32.dp),
             elevation = NaturalBlurElevation.Primary,
@@ -180,6 +224,15 @@ fun ClippingsShelfOverlay(
                 .fillMaxWidth()
                 .padding(horizontal = if (isTabletShelf) 22.dp else 10.dp, vertical = if (isTabletShelf) 20.dp else 12.dp)
                 .height(sheetHeight)
+                .graphicsLayer {
+                    val p = sheetProgress.value
+                    alpha = p.coerceIn(0f, 1f)
+                    val s = 0.90f + 0.10f * p
+                    scaleX = s
+                    scaleY = s
+                    translationY = (1f - p) * risePx
+                    transformOrigin = if (isTabletShelf) TransformOrigin(0.8f, 1f) else TransformOrigin(0.5f, 1f)
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -225,7 +278,7 @@ fun ClippingsShelfOverlay(
                         }
                     }
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = animateDismiss,
                         modifier = Modifier.testTag("clippings_close"),
                     ) {
                         Icon(

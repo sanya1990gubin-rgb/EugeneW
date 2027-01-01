@@ -1,17 +1,22 @@
 package com.example.core.security
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,7 +29,6 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -34,8 +38,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +53,9 @@ import com.example.core.model.PendingExternalIntentRequest
 import com.example.core.model.RedirectChainAlert
 import com.example.core.model.SitePermissionRequest
 import com.example.core.model.SitePermissionType
+import com.example.core.motion.EwMotion
+import com.example.core.motion.ewPressScale
+import com.example.core.ui.FrostedOverlayDialog
 import com.example.ui.theme.EwShapes
 
 /**
@@ -60,8 +69,12 @@ fun RedirectChainBanner(
 ) {
     AnimatedVisibility(
         visible = alert != null,
-        enter = fadeIn() + slideInVertically { it / 2 },
-        exit = fadeOut() + slideOutVertically { it / 2 },
+        enter = fadeIn(EwMotion.enterTween(190)) +
+            scaleIn(initialScale = 0.94f, animationSpec = EwMotion.SpatialSpringFloat) +
+            slideInVertically(animationSpec = EwMotion.enterTween(220)) { it / 2 },
+        exit = fadeOut(EwMotion.exitTween(140)) +
+            scaleOut(targetScale = 0.95f, animationSpec = EwMotion.exitTween(140)) +
+            slideOutVertically(animationSpec = EwMotion.exitTween(160)) { it / 2 },
         modifier = modifier,
     ) {
         if (alert != null) {
@@ -109,9 +122,13 @@ fun RedirectChainBanner(
                             color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
                         )
                     }
+                    val dismissInteraction = remember { MutableInteractionSource() }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.testTag("redirect_chain_dismiss_button"),
+                        interactionSource = dismissInteraction,
+                        modifier = Modifier
+                            .ewPressScale(dismissInteraction, pressedScale = 0.88f)
+                            .testTag("redirect_chain_dismiss_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -130,98 +147,125 @@ fun DownloadConfirmDialog(
     request: PendingDownloadRequest?,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    backdropSnapshot: ImageBitmap? = null,
 ) {
-    if (request == null) return
-    val host = BrowserSecurity.formatSafeDisplayHost(request.url).ifBlank { request.url }
-    val sizeText = when {
-        request.contentLength >= 1024L * 1024L -> String.format("%.1f МБ", request.contentLength / (1024.0 * 1024.0))
-        request.contentLength >= 1024L -> String.format("%.0f КБ", request.contentLength / 1024.0)
-        request.contentLength > 0L -> "${request.contentLength} Б"
-        else -> "размер неизвестен"
+    if (request != null) {
+        BackHandler(enabled = true) { onDismiss() }
     }
+    FrostedOverlayDialog(
+        visible = request != null,
+        onDismiss = onDismiss,
+        maxWidth = 420.dp,
+        backdropSnapshot = backdropSnapshot,
+        testTag = "download_confirm_dialog",
+    ) {
+        if (request != null) {
+            val host = BrowserSecurity.formatSafeDisplayHost(request.url).ifBlank { request.url }
+            val sizeText = when {
+                request.contentLength >= 1024L * 1024L -> String.format("%.1f МБ", request.contentLength / (1024.0 * 1024.0))
+                request.contentLength >= 1024L -> String.format("%.0f КБ", request.contentLength / 1024.0)
+                request.contentLength > 0L -> "${request.contentLength} Б"
+                else -> "размер неизвестен"
+            }
+            val confirmInteraction = remember { MutableInteractionSource() }
+            val cancelInteraction = remember { MutableInteractionSource() }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = if (request.isExecutableOrApk) Icons.Rounded.WarningAmber else Icons.Rounded.Download,
-                contentDescription = null,
-                tint = if (request.isExecutableOrApk) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            )
-        },
-        title = {
-            Text(
-                text = if (request.isExecutableOrApk) {
-                    stringResource(R.string.download_apk_warning_title)
-                } else {
-                    stringResource(R.string.download_confirm_title)
-                },
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = request.suggestedFileName,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = if (request.isExecutableOrApk) Icons.Rounded.WarningAmber else Icons.Rounded.Download,
+                    contentDescription = null,
+                    tint = if (request.isExecutableOrApk) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp),
                 )
                 Text(
-                    text = "$host · $sizeText",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = if (request.isExecutableOrApk) {
+                        stringResource(R.string.download_apk_warning_title)
+                    } else {
+                        stringResource(R.string.download_confirm_title)
+                    },
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-                if (request.isExecutableOrApk) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = EwShapes.Card,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.download_apk_warning_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(10.dp),
-                        )
-                    }
-                }
-                if (request.bypassesProxy) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = EwShapes.Card,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.download_proxy_bypass_warning),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(10.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                colors = if (request.isExecutableOrApk) {
-                    ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = request.suggestedFileName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
-                } else {
-                    ButtonDefaults.buttonColors()
-                },
-                modifier = Modifier.testTag("download_confirm_button"),
-            ) {
-                Text(stringResource(R.string.download_confirm_action))
+                    Text(
+                        text = "$host · $sizeText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (request.isExecutableOrApk) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = EwShapes.Card,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.download_apk_warning_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                    if (request.bypassesProxy) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = EwShapes.Card,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.download_proxy_bypass_warning),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        interactionSource = cancelInteraction,
+                        modifier = Modifier
+                            .ewPressScale(cancelInteraction, pressedScale = 0.94f)
+                            .testTag("download_cancel_button"),
+                    ) {
+                        Text(stringResource(R.string.file_picker_cancel))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onConfirm,
+                        interactionSource = confirmInteraction,
+                        colors = if (request.isExecutableOrApk) {
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            )
+                        } else {
+                            ButtonDefaults.buttonColors()
+                        },
+                        modifier = Modifier
+                            .ewPressScale(confirmInteraction, pressedScale = 0.94f)
+                            .testTag("download_confirm_button"),
+                    ) {
+                        Text(stringResource(R.string.download_confirm_action))
+                    }
+                }
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("download_cancel_button"),
-            ) {
-                Text(stringResource(R.string.file_picker_cancel))
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -229,49 +273,80 @@ fun SitePermissionConfirmDialog(
     request: SitePermissionRequest?,
     onAllow: () -> Unit,
     onDeny: () -> Unit,
+    backdropSnapshot: ImageBitmap? = null,
 ) {
-    if (request == null) return
-    val labels = request.types.joinToString(", ") { type ->
-        when (type) {
-            SitePermissionType.CAMERA -> "Камера"
-            SitePermissionType.MICROPHONE -> "Микрофон"
-            SitePermissionType.LOCATION -> "Геопозиция"
+    if (request != null) {
+        BackHandler(enabled = true) { onDeny() }
+    }
+    FrostedOverlayDialog(
+        visible = request != null,
+        onDismiss = onDeny,
+        maxWidth = 420.dp,
+        backdropSnapshot = backdropSnapshot,
+        testTag = "site_perm_confirm_dialog",
+    ) {
+        if (request != null) {
+            val labels = request.types.joinToString(", ") { type ->
+                when (type) {
+                    SitePermissionType.CAMERA -> "Камера"
+                    SitePermissionType.MICROPHONE -> "Микрофон"
+                    SitePermissionType.LOCATION -> "Геопозиция"
+                }
+            }
+            val allowInteraction = remember { MutableInteractionSource() }
+            val denyInteraction = remember { MutableInteractionSource() }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Security,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp),
+                )
+                Text(
+                    text = stringResource(R.string.site_perm_dialog_title),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.site_perm_dialog_desc, request.domain, labels),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onDeny,
+                        interactionSource = denyInteraction,
+                        modifier = Modifier
+                            .ewPressScale(denyInteraction, pressedScale = 0.94f)
+                            .testTag("site_perm_deny_button"),
+                    ) {
+                        Text(stringResource(R.string.site_perm_deny_action))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onAllow,
+                        interactionSource = allowInteraction,
+                        modifier = Modifier
+                            .ewPressScale(allowInteraction, pressedScale = 0.94f)
+                            .testTag("site_perm_allow_button"),
+                    ) {
+                        Text(stringResource(R.string.permission_action_allow))
+                    }
+                }
+            }
         }
     }
-
-    AlertDialog(
-        onDismissRequest = onDeny,
-        icon = {
-            Icon(
-                imageVector = Icons.Rounded.Security,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        },
-        title = { Text(stringResource(R.string.site_perm_dialog_title)) },
-        text = {
-            Text(
-                text = stringResource(R.string.site_perm_dialog_desc, request.domain, labels),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = onAllow,
-                modifier = Modifier.testTag("site_perm_allow_button"),
-            ) {
-                Text(stringResource(R.string.permission_action_allow))
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDeny,
-                modifier = Modifier.testTag("site_perm_deny_button"),
-            ) {
-                Text(stringResource(R.string.site_perm_deny_action))
-            }
-        },
-    )
 }
 
 @Composable
@@ -279,108 +354,171 @@ fun ExternalIntentConfirmDialog(
     request: PendingExternalIntentRequest?,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    backdropSnapshot: ImageBitmap? = null,
 ) {
-    if (request == null) return
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Rounded.OpenInNew,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        },
-        title = { Text(stringResource(R.string.external_intent_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = stringResource(R.string.external_intent_desc, request.scheme),
-                    style = MaterialTheme.typography.bodyMedium,
+    if (request != null) {
+        BackHandler(enabled = true) { onDismiss() }
+    }
+    FrostedOverlayDialog(
+        visible = request != null,
+        onDismiss = onDismiss,
+        maxWidth = 420.dp,
+        backdropSnapshot = backdropSnapshot,
+        testTag = "external_intent_confirm_dialog",
+    ) {
+        if (request != null) {
+            val openInteraction = remember { MutableInteractionSource() }
+            val cancelInteraction = remember { MutableInteractionSource() }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.OpenInNew,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp),
                 )
-                if (request.summary.isNotBlank()) {
+                Text(
+                    text = stringResource(R.string.external_intent_title),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = request.summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        text = stringResource(R.string.external_intent_desc, request.scheme),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
+                    if (request.summary.isNotBlank()) {
+                        Text(
+                            text = request.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        interactionSource = cancelInteraction,
+                        modifier = Modifier
+                            .ewPressScale(cancelInteraction, pressedScale = 0.94f)
+                            .testTag("external_intent_cancel_button"),
+                    ) {
+                        Text(stringResource(R.string.file_picker_cancel))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onConfirm,
+                        interactionSource = openInteraction,
+                        modifier = Modifier
+                            .ewPressScale(openInteraction, pressedScale = 0.94f)
+                            .testTag("external_intent_open_button"),
+                    ) {
+                        Text(stringResource(R.string.external_intent_open))
+                    }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                modifier = Modifier.testTag("external_intent_open_button"),
-            ) {
-                Text(stringResource(R.string.external_intent_open))
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("external_intent_cancel_button"),
-            ) {
-                Text(stringResource(R.string.file_picker_cancel))
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
 fun PrivacyPolicyDialog(
     visible: Boolean,
     onDismiss: () -> Unit,
+    backdropSnapshot: ImageBitmap? = null,
 ) {
-    if (!visible) return
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
+    if (visible) {
+        BackHandler(enabled = true) { onDismiss() }
+    }
+    FrostedOverlayDialog(
+        visible = visible,
+        onDismiss = onDismiss,
+        maxWidth = 480.dp,
+        backdropSnapshot = backdropSnapshot,
+        testTag = "privacy_policy_dialog",
+    ) {
+        val closeInteraction = remember { MutableInteractionSource() }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Icon(
                 imageVector = Icons.Rounded.Policy,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(26.dp),
             )
-        },
-        title = { Text(stringResource(R.string.privacy_policy_title)) },
-        text = {
+            Text(
+                text = stringResource(R.string.privacy_policy_title),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
                     text = "EugeneW brauzer не отправляет историю, закладки, вкладки или поисковые запросы на собственные серверы разработчика.",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
                     text = "1. Локальное хранение и шифрование\nИстория, закладки, список загрузок, открытые вкладки и правила безопасности сайтов шифруются на устройстве ключом AES-256-GCM из Android Keystore и исключены из облачных резервных копий и переноса между устройствами.",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     text = "2. Сетевые обращения\nБраузер соединяется напрямую с сайтами, которые вы открываете, и выбранной поисковой системой. Проверка обновлений через GitHub API выполняется только по вашему нажатию либо если вы сами включили автопроверку.",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     text = "3. Безопасность и разрешения\nВключены Safe Browsing, запрет смешанного контента и отклонение невалидных SSL-сертификатов. Доступ к камере, микрофону и геопозиции по умолчанию запрещён и запрашивается отдельно для каждого сайта. При цепочке перенаправлений (3 и более доменов подряд) права сайтов цепочки автоматически отзываются.",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     text = "4. Честные ограничения Android System WebView\n• Блокировка трекеров работает как фильтрация подресурсов по списку доменов (не заменяет полноценный движок уровня uBlock).\n• Режим прокси/Orbot не гарантирует анонимность уровня Tor Browser.\n• Стандартный WebView не позволяет полностью заблокировать утечки IP через WebRTC.\n• Системный DownloadManager скачивает файлы в обход прокси WebView — перед загрузкой браузер предупреждает об этом.",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     text = "5. Очистка данных\nВы можете в любой момент очистить cookie, кэш, историю, загрузки и сохранённые правила сайтов, а также включить автоочистку при выходе.",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("privacy_policy_close_button"),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
             ) {
-                Text(stringResource(R.string.close_cd))
+                Button(
+                    onClick = onDismiss,
+                    interactionSource = closeInteraction,
+                    modifier = Modifier
+                        .ewPressScale(closeInteraction, pressedScale = 0.94f)
+                        .testTag("privacy_policy_close_button"),
+                ) {
+                    Text(stringResource(R.string.close_cd))
+                }
             }
-        },
-    )
+        }
+    }
 }

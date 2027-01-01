@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -54,6 +55,7 @@ fun LiquidEdgeGestureOverlay(
     hapticsEnabled: Boolean,
     onBack: () -> Unit,
     onForward: () -> Unit,
+    pixelBackState: PixelBackState? = null,
     modifier: Modifier = Modifier,
 ) {
     if (!enabled || (!canGoBack && !canGoForward)) return
@@ -62,21 +64,14 @@ fun LiquidEdgeGestureOverlay(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val animMode = LocalEffectiveAnimationMode.current
+    val state = pixelBackState ?: remember { PixelBackState() }
 
     val thresholdPx = with(density) { 82.dp.toPx() }
-    val maxReachPx = with(density) { 108.dp.toPx() }
-    val edgeHitWidth = 20.dp
-
-    val leftPull = remember { Animatable(0f) }
-    val rightPull = remember { Animatable(0f) }
-    var leftAnchorY by remember { mutableFloatStateOf(400f) }
-    var rightAnchorY by remember { mutableFloatStateOf(400f) }
-    var leftDetached by remember { mutableStateOf(false) }
-    var rightDetached by remember { mutableStateOf(false) }
+    val maxReachPx = with(density) { 128.dp.toPx() }
+    val edgeHitWidth = 22.dp
 
     val currentOnBack by rememberUpdatedState(onBack)
     val currentOnForward by rememberUpdatedState(onForward)
-    val blobPath = remember { Path() }
 
     val triggerHaptic = {
         if (hapticsEnabled) {
@@ -85,7 +80,7 @@ fun LiquidEdgeGestureOverlay(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Левый край — «Назад»
+        // Левый край — «Назад» в стиле Google Pixel
         if (canGoBack) {
             Box(
                 modifier = Modifier
@@ -94,51 +89,61 @@ fun LiquidEdgeGestureOverlay(
                     .width(edgeHitWidth)
                     .pointerInput(Unit) {
                         var crossed = false
+                        var dragPx = 0f
+                        var anchorY = 0f
                         detectHorizontalDragGestures(
                             onDragStart = { startPos ->
-                                leftAnchorY = startPos.y
-                                leftDetached = false
+                                dragPx = 0f
+                                anchorY = startPos.y
                                 crossed = false
                             },
                             onDragEnd = {
-                                val pulled = leftPull.value
-                                if (pulled >= thresholdPx) {
-                                    leftDetached = true
+                                if (dragPx >= thresholdPx) {
                                     triggerHaptic()
-                                    currentOnBack()
                                     scope.launch {
                                         if (animMode != AnimationMode.OFF) {
-                                            leftPull.animateTo(thresholdPx * 1.18f, tween(90))
-                                            leftPull.animateTo(0f, tween(190))
+                                            state.animateCommit { currentOnBack() }
                                         } else {
-                                            leftPull.snapTo(0f)
+                                            currentOnBack()
+                                            state.progress.snapTo(0f)
                                         }
-                                        leftDetached = false
                                     }
                                 } else {
                                     scope.launch {
                                         if (animMode != AnimationMode.OFF) {
-                                            leftPull.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 420f))
+                                            state.animateCancel()
                                         } else {
-                                            leftPull.snapTo(0f)
+                                            state.progress.snapTo(0f)
                                         }
                                     }
                                 }
+                                dragPx = 0f
                             },
                             onDragCancel = {
-                                scope.launch { leftPull.animateTo(0f, spring(0.7f, 400f)) }
+                                dragPx = 0f
+                                scope.launch { state.animateCancel() }
                             },
                             onHorizontalDrag = { change, dragAmount ->
-                                if (dragAmount > 0f || leftPull.value > 0f) {
+                                if (dragAmount > 0f || dragPx > 0f) {
                                     change.consume()
-                                    val next = (leftPull.value + dragAmount * 0.85f).coerceIn(0f, maxReachPx)
-                                    if (!crossed && next >= thresholdPx) {
+                                    dragPx = (dragPx + dragAmount * 0.92f).coerceIn(0f, maxReachPx)
+                                    val p = (dragPx / thresholdPx).coerceIn(0f, 1.25f)
+                                    if (!crossed && p >= 1f) {
                                         crossed = true
                                         triggerHaptic()
-                                    } else if (crossed && next < thresholdPx * 0.9f) {
+                                    } else if (crossed && p < 0.88f) {
                                         crossed = false
                                     }
-                                    scope.launch { leftPull.snapTo(next) }
+                                    scope.launch {
+                                        state.snapProgress(
+                                            value = p,
+                                            edge = 0,
+                                            isForward = false,
+                                            anchorY = anchorY,
+                                            isSystemGesture = false,
+                                            thresholdReached = crossed,
+                                        )
+                                    }
                                 }
                             },
                         )
@@ -146,60 +151,71 @@ fun LiquidEdgeGestureOverlay(
             )
         }
 
-        // Правый край — «Вперёд»
+        // Правый край — «Вперёд» в стиле Google Pixel
         if (canGoForward) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
+                    .padding(top = 72.dp)
                     .width(edgeHitWidth)
                     .pointerInput(Unit) {
                         var crossed = false
+                        var dragPx = 0f
+                        var anchorY = 0f
                         detectHorizontalDragGestures(
                             onDragStart = { startPos ->
-                                rightAnchorY = startPos.y
-                                rightDetached = false
+                                dragPx = 0f
+                                anchorY = startPos.y
                                 crossed = false
                             },
                             onDragEnd = {
-                                val pulled = rightPull.value
-                                if (pulled >= thresholdPx) {
-                                    rightDetached = true
+                                if (dragPx >= thresholdPx) {
                                     triggerHaptic()
-                                    currentOnForward()
                                     scope.launch {
                                         if (animMode != AnimationMode.OFF) {
-                                            rightPull.animateTo(thresholdPx * 1.18f, tween(90))
-                                            rightPull.animateTo(0f, tween(190))
+                                            state.animateCommit { currentOnForward() }
                                         } else {
-                                            rightPull.snapTo(0f)
+                                            currentOnForward()
+                                            state.progress.snapTo(0f)
                                         }
-                                        rightDetached = false
                                     }
                                 } else {
                                     scope.launch {
                                         if (animMode != AnimationMode.OFF) {
-                                            rightPull.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 420f))
+                                            state.animateCancel()
                                         } else {
-                                            rightPull.snapTo(0f)
+                                            state.progress.snapTo(0f)
                                         }
                                     }
                                 }
+                                dragPx = 0f
                             },
                             onDragCancel = {
-                                scope.launch { rightPull.animateTo(0f, spring(0.7f, 400f)) }
+                                dragPx = 0f
+                                scope.launch { state.animateCancel() }
                             },
                             onHorizontalDrag = { change, dragAmount ->
-                                if (dragAmount < 0f || rightPull.value > 0f) {
+                                if (dragAmount < 0f || dragPx > 0f) {
                                     change.consume()
-                                    val next = (rightPull.value - dragAmount * 0.85f).coerceIn(0f, maxReachPx)
-                                    if (!crossed && next >= thresholdPx) {
+                                    dragPx = (dragPx - dragAmount * 0.92f).coerceIn(0f, maxReachPx)
+                                    val p = (dragPx / thresholdPx).coerceIn(0f, 1.25f)
+                                    if (!crossed && p >= 1f) {
                                         crossed = true
                                         triggerHaptic()
-                                    } else if (crossed && next < thresholdPx * 0.9f) {
+                                    } else if (crossed && p < 0.88f) {
                                         crossed = false
                                     }
-                                    scope.launch { rightPull.snapTo(next) }
+                                    scope.launch {
+                                        state.snapProgress(
+                                            value = p,
+                                            edge = 1,
+                                            isForward = true,
+                                            anchorY = anchorY,
+                                            isSystemGesture = false,
+                                            thresholdReached = crossed,
+                                        )
+                                    }
                                 }
                             },
                         )
@@ -207,125 +223,6 @@ fun LiquidEdgeGestureOverlay(
             )
         }
 
-        // Отрисовка жидкой капли слева/справа
-        val lVal = leftPull.value
-        val rVal = rightPull.value
-        if (lVal > 1f || rVal > 1f) {
-            val baseSurface = MaterialTheme.colorScheme.surfaceContainerHigh
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                if (lVal > 1f) {
-                    val t = (lVal / thresholdPx).coerceIn(0f, 1.3f)
-                    val spreadY = with(density) { (44.dp + 38.dp * t.coerceAtMost(1f)).toPx() }
-                    val bulbRadius = with(density) { (18.dp + 12.dp * t.coerceAtMost(1f)).toPx() }
-                    val cy = leftAnchorY.coerceIn(spreadY, size.height - spreadY)
-                    val color = if (t >= 1f) accentColor else baseSurface
-
-                    if (leftDetached) {
-                        drawCircle(color = accentColor.copy(alpha = 0.92f), radius = bulbRadius * 0.9f, center = androidx.compose.ui.geometry.Offset(lVal * 0.72f, cy))
-                    } else {
-                        blobPath.reset()
-                        blobPath.moveTo(0f, cy - spreadY)
-                        blobPath.cubicTo(
-                            0f,
-                            cy - spreadY * 0.52f,
-                            lVal,
-                            cy - bulbRadius * 1.15f,
-                            lVal,
-                            cy,
-                        )
-                        blobPath.cubicTo(
-                            lVal,
-                            cy + bulbRadius * 1.15f,
-                            0f,
-                            cy + spreadY * 0.52f,
-                            0f,
-                            cy + spreadY,
-                        )
-                        blobPath.close()
-                        drawPath(blobPath, color = color.copy(alpha = 0.88f))
-                    }
-                }
-                if (rVal > 1f) {
-                    val w = size.width
-                    val t = (rVal / thresholdPx).coerceIn(0f, 1.3f)
-                    val spreadY = with(density) { (44.dp + 38.dp * t.coerceAtMost(1f)).toPx() }
-                    val bulbRadius = with(density) { (18.dp + 12.dp * t.coerceAtMost(1f)).toPx() }
-                    val cy = rightAnchorY.coerceIn(spreadY, size.height - spreadY)
-                    val color = if (t >= 1f) accentColor else baseSurface
-
-                    if (rightDetached) {
-                        drawCircle(color = accentColor.copy(alpha = 0.92f), radius = bulbRadius * 0.9f, center = androidx.compose.ui.geometry.Offset(w - rVal * 0.72f, cy))
-                    } else {
-                        blobPath.reset()
-                        blobPath.moveTo(w, cy - spreadY)
-                        blobPath.cubicTo(
-                            w,
-                            cy - spreadY * 0.52f,
-                            w - rVal,
-                            cy - bulbRadius * 1.15f,
-                            w - rVal,
-                            cy,
-                        )
-                        blobPath.cubicTo(
-                            w - rVal,
-                            cy + bulbRadius * 1.15f,
-                            w,
-                            cy + spreadY * 0.52f,
-                            w,
-                            cy + spreadY,
-                        )
-                        blobPath.close()
-                        drawPath(blobPath, color = color.copy(alpha = 0.88f))
-                    }
-                }
-            }
-
-            if (lVal > 14f) {
-                val t = (lVal / thresholdPx).coerceIn(0f, 1f)
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = null,
-                    tint = if (t >= 1f) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .offset {
-                            IntOffset(
-                                x = (lVal * 0.42f - with(density) { 12.dp.toPx() }).roundToInt(),
-                                y = (leftAnchorY - with(density) { 12.dp.toPx() }).roundToInt(),
-                            )
-                        }
-                        .size(24.dp)
-                        .graphicsLayer {
-                            alpha = ((t - 0.15f) / 0.65f).coerceIn(0f, 1f)
-                            val s = 0.55f + 0.45f * t
-                            scaleX = s
-                            scaleY = s
-                        },
-                )
-            }
-
-            if (rVal > 14f) {
-                val t = (rVal / thresholdPx).coerceIn(0f, 1f)
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                    contentDescription = null,
-                    tint = if (t >= 1f) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset {
-                            IntOffset(
-                                x = -(rVal * 0.42f - with(density) { 12.dp.toPx() }).roundToInt(),
-                                y = (rightAnchorY - with(density) { 12.dp.toPx() }).roundToInt(),
-                            )
-                        }
-                        .size(24.dp)
-                        .graphicsLayer {
-                            alpha = ((t - 0.15f) / 0.65f).coerceIn(0f, 1f)
-                            val s = 0.55f + 0.45f * t
-                            scaleX = s
-                            scaleY = s
-                        },
-                )
-            }
-        }
+        PixelEdgeBackIndicator(state = state)
     }
 }

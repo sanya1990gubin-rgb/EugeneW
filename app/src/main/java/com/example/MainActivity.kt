@@ -53,6 +53,7 @@ class MainActivity : FragmentActivity() {
         }
 
         enableEdgeToEdge()
+        requestHighRefreshRate()
 
         if (savedInstanceState == null) {
             handleIncomingIntent(intent)
@@ -96,6 +97,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        requestHighRefreshRate()
         val settings = viewModel.uiState.value.settings
         if (leftForeground && settings.biometricLockEnabled && BiometricLockHelper.canAuthenticate(this)) {
             isAppLocked = true
@@ -103,6 +105,26 @@ class MainActivity : FragmentActivity() {
             window.decorView.post { promptBiometricUnlock() }
         }
         leftForeground = false
+    }
+
+    private fun requestHighRefreshRate() {
+        try {
+            val dm = getSystemService(android.hardware.display.DisplayManager::class.java) ?: return
+            val currentDisplay = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return
+            val activeMode = currentDisplay.mode
+            val bestMode = currentDisplay.supportedModes
+                .filter { it.physicalWidth == activeMode.physicalWidth && it.physicalHeight == activeMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: currentDisplay.supportedModes.maxByOrNull { it.refreshRate }
+                ?: return
+            val params = window.attributes
+            if (params.preferredDisplayModeId != bestMode.modeId || params.preferredRefreshRate != bestMode.refreshRate) {
+                params.preferredDisplayModeId = bestMode.modeId
+                params.preferredRefreshRate = bestMode.refreshRate
+                window.attributes = params
+            }
+        } catch (_: Exception) {
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -53,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -152,6 +154,7 @@ fun MorphingDock(
     blockedAdsCount: Int = 0,
     menuImpactOffset: Offset = Offset.Zero,
     menuImpactScale: Float = 1f,
+    isCustomGoogleActive: Boolean = false,
     onUrlPillBoundsChanged: (Rect) -> Unit = {},
     onSearchPillBoundsChanged: (Rect) -> Unit = {},
     onPlusButtonBoundsChanged: (Rect) -> Unit = {},
@@ -175,6 +178,7 @@ fun MorphingDock(
     onSettingsDragDelta: (Float) -> Unit,
     onSettingsDragEnd: (Float) -> Unit,
     onOpenSearch: (prefillCurrentUrl: Boolean) -> Unit,
+    onTwoFingerDomainSwipeUp: () -> Unit = {},
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onFavoriteButtonClick: (Offset) -> Unit,
@@ -301,6 +305,9 @@ fun MorphingDock(
     )
 
     val searchContentReveal = remember { Animatable(if (visualState == DockVisualState.SEARCH) 1f else 0f) }
+    val isSearchContentRevealed by remember {
+        derivedStateOf { searchContentReveal.value >= 0.42f }
+    }
 
     LaunchedEffect(mode) {
         sheetDragOffset = 0f
@@ -313,13 +320,13 @@ fun MorphingDock(
             if (!settings.animationsEnabled) {
                 searchContentReveal.snapTo(1f)
             } else {
-                // 1. Сначала проигрываем анимацию раскрытия самой кнопки «+» с тёмной подложкой и силуэтом лупы
+                // 1. Быстрое раскрытие капсулы «+» (измерение контента выполняется ровно 1 раз)
                 searchContentReveal.snapTo(0f)
-                kotlinx.coroutines.delay(235L)
-                // 2. Затем плавно проявляем интерфейс поиска внутри подложки
+                kotlinx.coroutines.delay(90L)
+                // 2. Плавное проявление интерфейса поиска на 120fps через graphicsLayer (0 рекомпозиций)
                 searchContentReveal.animateTo(
                     targetValue = 1f,
-                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 310f),
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
                 )
             }
         } else {
@@ -354,9 +361,13 @@ fun MorphingDock(
         val device = LocalDeviceLayoutInfo.current
         val isTablet = device.isTablet
         val isLandscape = maxWidth > maxHeight
-        val isImeOpen = WindowInsets.ime.getBottom(density) > 0
+        val isImeOpen = if (isLandscape && visualState == DockVisualState.BAR) {
+            WindowInsets.ime.getBottom(density) > 0
+        } else {
+            false
+        }
         val railImeHideFraction by animateFloatAsState(
-            targetValue = if (isLandscape && isImeOpen && visualState == DockVisualState.BAR) 1f else 0f,
+            targetValue = if (isImeOpen) 1f else 0f,
             animationSpec = EwMotion.SpatialSpringFloat,
             label = "landscape_rail_ime_hide",
         )
@@ -379,15 +390,14 @@ fun MorphingDock(
         val edgeRestoreThresholdPx = with(density) { 52.dp.toPx() }
         val railCollapseThresholdPx = with(density) { 44.dp.toPx() }
 
-        val tabletEdgeMarginDp = 22.dp
-        val tabletEdgeMarginPx = with(density) { tabletEdgeMarginDp.toPx() }
-        val tabletHomeBottomPadDp = if (isTablet && isLandscape) 34.dp else 10.dp
+        val tabletEdgeMarginDp = 24.dp
+        val tabletHomeBottomPadDp = 0.dp
 
         val maxPanelWidth = when {
             isTablet && visualState == DockVisualState.BAR && !isLandscape ->
-                (maxWidth * 0.56f).coerceIn(300.dp, 392.dp)
+                (maxWidth * 0.56f).coerceIn(320.dp, 460.dp)
             isTablet && mode.isExpanded ->
-                448.dp.coerceAtMost(maxWidth - 44.dp)
+                480.dp.coerceAtMost(maxWidth - 44.dp)
             isLandscape ->
                 (maxWidth - 96.dp).coerceIn(320.dp, 620.dp)
             else ->
@@ -402,14 +412,13 @@ fun MorphingDock(
         val libraryDesiredHeight = maxPanelHeight.coerceAtMost(470.dp)
         val downloadsDesiredHeight = maxPanelHeight.coerceAtMost(460.dp)
 
-        val homePlusWidthPx = with(density) { 88.dp.toPx() }
         val targetRestX = when {
             visualState == DockVisualState.BAR && isLandscape ->
                 maxWidthPx / 2f - railWPx / 2f - railMarginPx
             visualState == DockVisualState.BAR && isTablet ->
-                maxWidthPx / 2f - maxPanelWidthPx / 2f - tabletEdgeMarginPx
+                0f
             visualState == DockVisualState.HOME_PLUS && isTablet ->
-                maxWidthPx / 2f - homePlusWidthPx / 2f - tabletEdgeMarginPx
+                0f
             visualState == DockVisualState.ORB -> {
                 val minCx = orbPx / 2f + sideMarginPx
                 val maxCx = (maxWidthPx - orbPx / 2f - sideMarginPx).coerceAtLeast(minCx)
@@ -420,7 +429,7 @@ fun MorphingDock(
             visualState == DockVisualState.EDGE_RIGHT -> maxWidthPx / 2f - edgeWPx / 2f
             visualState == DockVisualState.EDGE_TOP -> 0f
             isTablet && mode.isExpanded ->
-                maxWidthPx / 2f - maxPanelWidthPx / 2f - tabletEdgeMarginPx
+                0f
             isLandscape && mode.isExpanded -> 0f
             else -> 0f
         }
@@ -437,8 +446,6 @@ fun MorphingDock(
         val targetRestY = when {
             visualState == DockVisualState.BAR && isLandscape ->
                 -(maxHeightPx - railHPx) / 2f
-            visualState == DockVisualState.HOME_PLUS && isTablet ->
-                -with(density) { (tabletHomeBottomPadDp + 66.dp).toPx() }
             isLandscape && mode.isExpanded ->
                 -(maxHeightPx - activeExpandedHPx) / 2f
             visualState == DockVisualState.ORB -> {
@@ -818,24 +825,23 @@ fun MorphingDock(
                 snapshotBackdrop = if (isOrbOrEdge || isBarVisualState) orbBackdropBitmap else null,
                 modifier = Modifier.matchParentSize(),
             ) {
-                // Во время раскрытия из «+» показываем мягкий силуэт лупы в центре тёмной подложки,
-                // чтобы было сразу понятно, что открывается поиск.
+                // Во время раскрытия из «+» показываем мягкий силуэт лупы в центре подложки
+                // (alpha читается строго в graphicsLayer — 0 рекомпозиций на кадр)
                 if (isSearchVisualState) {
-                    val ghostAlpha = (1f - searchContentReveal.value).coerceIn(0f, 1f)
-                    if (ghostAlpha > 0.02f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { alpha = ghostAlpha },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
-                                modifier = Modifier.size(28.dp),
-                            )
-                        }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = (1f - searchContentReveal.value * 1.15f).coerceIn(0f, 1f)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
+                            modifier = Modifier.size(28.dp),
+                        )
                     }
                 }
             }
@@ -983,11 +989,13 @@ fun MorphingDock(
                                 onTabsQuickScrubEnd = onTabsQuickScrubEnd,
                                 onBack = onBack,
                                 onUrlBarClick = { onOpenSearch(true) },
+                                onTwoFingerDomainSwipeUp = onTwoFingerDomainSwipeUp,
                                 onTabsClick = onToggleTabs,
                                 onMenuClick = onOpenMenu,
                                 onMenuQuickSwipeStart = onMenuQuickSwipeStart,
                                 onMenuQuickSwipeMove = onMenuQuickSwipeMove,
                                 onMenuQuickSwipeEnd = onMenuQuickSwipeEnd,
+                                isCustomGoogleActive = isCustomGoogleActive,
                             )
                         } else {
                             BrowserDockBarContent(
@@ -1019,53 +1027,64 @@ fun MorphingDock(
                                 onMenuQuickSwipeMove = onMenuQuickSwipeMove,
                                 onMenuQuickSwipeEnd = onMenuQuickSwipeEnd,
                                 siteAccentColor = siteAccentColor,
+                                isCustomGoogleActive = isCustomGoogleActive,
                             )
                         }
                     }
 
                     DockVisualState.SEARCH -> {
-                        SearchPanelContent(
-                            query = state.searchQuery,
-                            currentUrl = activeTab.url,
-                            isHomeTab = activeTab.isHome,
-                            isCurrentBookmarked = state.isCurrentUrlBookmarked,
-                            isCurrentTranslated = activeTab.isTranslated,
-                            tabsCount = state.tabs.size,
-                            history = state.history,
-                            bookmarks = state.bookmarks,
-                            searchEngine = state.searchEngine,
-                            themeMode = state.themeMode,
-                            settings = settings,
-                            dragHandleModifier = dismissDragModifier,
-                            searchPillAlpha = searchPillAlpha,
-                            revealProgress = searchContentReveal.value,
-                            isRevealed = searchContentReveal.value >= 0.72f,
-                            onSearchPillBoundsChanged = onSearchPillBoundsChanged,
-                            onQueryChange = onQueryChange,
-                            onSubmit = onSubmitSearch,
-                            onDeleteHistoryItem = onDeleteHistoryItem,
-                            onClearHistory = onClearHistory,
-                            onFavoriteButtonClick = onFavoriteButtonClick,
-                            onCopyCurrentUrl = onCopyCurrentUrl,
-                            onNewTab = onNewTab,
-                            onOpenTabs = onToggleTabs,
-                            onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
-                            onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
-                            onOpenDownloads = onOpenDownloads,
-                            onTranslatePage = onTranslatePage,
-                            onOpenSettings = onOpenSettings,
-                            onCycleTheme = onCycleTheme,
-                            onOpenNearbyReceive = onOpenNearbyReceive,
-                            onOpenGroups = onOpenGroups,
-                            isLinkHoldMenuOpen = isLinkHoldMenuOpen,
-                            linkHoldHoveredIndex = linkHoldHoveredIndex,
-                            onLinkHoldMenuStart = onLinkHoldMenuStart,
-                            onLinkHoldDragPosition = onLinkHoldDragPosition,
-                            onLinkHoldRelease = onLinkHoldRelease,
-                            onLinkHoldMenuBoundsChanged = onLinkHoldMenuBoundsChanged,
-                            onLinkHoldActionSelected = onLinkHoldActionSelected,
-                            onLinkHoldMenuDismiss = onLinkHoldMenuDismiss,
-                        )
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.BottomCenter,
+                        ) {
+                            SearchPanelContent(
+                                query = state.searchQuery,
+                                currentUrl = activeTab.url,
+                                isHomeTab = activeTab.isHome,
+                                isCurrentBookmarked = state.isCurrentUrlBookmarked,
+                                isCurrentTranslated = activeTab.isTranslated,
+                                tabsCount = state.tabs.size,
+                                history = state.history,
+                                bookmarks = state.bookmarks,
+                                searchEngine = state.searchEngine,
+                                themeMode = state.themeMode,
+                                settings = settings,
+                                dragHandleModifier = dismissDragModifier,
+                                searchPillAlpha = searchPillAlpha,
+                                revealProgress = 1f,
+                                revealProgressProvider = { searchContentReveal.value },
+                                isRevealed = isSearchContentRevealed,
+                                onSearchPillBoundsChanged = onSearchPillBoundsChanged,
+                                onQueryChange = onQueryChange,
+                                onSubmit = onSubmitSearch,
+                                onDeleteHistoryItem = onDeleteHistoryItem,
+                                onClearHistory = onClearHistory,
+                                onFavoriteButtonClick = onFavoriteButtonClick,
+                                onCopyCurrentUrl = onCopyCurrentUrl,
+                                onNewTab = onNewTab,
+                                onOpenTabs = onToggleTabs,
+                                onOpenBookmarks = { onOpenLibrary(LibrarySection.BOOKMARKS) },
+                                onOpenHistory = { onOpenLibrary(LibrarySection.HISTORY) },
+                                onOpenDownloads = onOpenDownloads,
+                                onTranslatePage = onTranslatePage,
+                                onOpenSettings = onOpenSettings,
+                                onCycleTheme = onCycleTheme,
+                                onOpenNearbyReceive = onOpenNearbyReceive,
+                                onOpenGroups = onOpenGroups,
+                                isLinkHoldMenuOpen = isLinkHoldMenuOpen,
+                                linkHoldHoveredIndex = linkHoldHoveredIndex,
+                                onLinkHoldMenuStart = onLinkHoldMenuStart,
+                                onLinkHoldDragPosition = onLinkHoldDragPosition,
+                                onLinkHoldRelease = onLinkHoldRelease,
+                                onLinkHoldMenuBoundsChanged = onLinkHoldMenuBoundsChanged,
+                                onLinkHoldActionSelected = onLinkHoldActionSelected,
+                                onLinkHoldMenuDismiss = onLinkHoldMenuDismiss,
+                                modifier = Modifier.requiredSize(
+                                    width = maxPanelWidth,
+                                    height = searchDesiredHeight,
+                                ),
+                            )
+                        }
                     }
 
                     DockVisualState.LIBRARY -> {
@@ -1148,19 +1167,16 @@ fun MorphingDock(
         // мгновенно перетекает в перетаскивание кружка без отрыва пальца!
         if ((visualState == DockVisualState.BAR && !isLandscape) || isContinuousOrbDrag) {
             val pillHitHeightDp = 52.dp
-            val boxLeftPx = if (isTablet) {
-                (maxWidthPx - maxPanelWidthPx - tabletEdgeMarginPx) + with(density) { 58.dp.toPx() }
-            } else {
-                (maxWidthPx - maxPanelWidthPx) / 2f + with(density) { 58.dp.toPx() }
-            }
+            val boxLeftPx = (maxWidthPx - maxPanelWidthPx) / 2f + with(density) { 58.dp.toPx() }
             val boxTopPx = maxHeightPx - with(density) { 4.dp.toPx() + pillHitHeightDp.toPx() }
             val currentBoxLeftPx by rememberUpdatedState(boxLeftPx)
             val currentBoxTopPx by rememberUpdatedState(boxTopPx)
 
+            val currentOnTwoFingerDomainSwipeUp by rememberUpdatedState(onTwoFingerDomainSwipeUp)
+
             Box(
                 modifier = Modifier
-                    .align(if (isTablet) Alignment.BottomEnd else Alignment.BottomCenter)
-                    .padding(end = if (isTablet) tabletEdgeMarginDp else 0.dp)
+                    .align(Alignment.BottomCenter)
                     .width(maxPanelWidth)
                     .padding(start = 58.dp, end = 110.dp, bottom = 4.dp)
                     .height(pillHitHeightDp)
@@ -1171,8 +1187,12 @@ fun MorphingDock(
                             val downPos = down.position
                             var lastPos = downPos
                             var triggeredHold = false
+                            var multiTouchDetected = false
+                            var triggeredTwoFingerSwipe = false
+                            var twoFingerStartAvgY: Float? = null
                             var cancelledByMove = false
                             val holdCancelSlop = viewConfiguration.touchSlop * 2.2f
+                            val twoFingerSwipeSlop = viewConfiguration.touchSlop * 1.4f
                             isUrlPillPressed = true
                             velocityTracker.resetTracking()
                             velocityTracker.addPosition(down.uptimeMillis, down.position)
@@ -1184,6 +1204,10 @@ fun MorphingDock(
                                         targetValue = 1f,
                                         animationSpec = tween(durationMillis = 720, easing = LinearEasing),
                                     )
+                                    if (multiTouchDetected || triggeredTwoFingerSwipe) {
+                                        urlHoldProgress.snapTo(0f)
+                                        return@launch
+                                    }
                                     triggeredHold = true
                                     isUrlPillPressed = false
                                     if (currentHapticsEnabled) {
@@ -1216,6 +1240,39 @@ fun MorphingDock(
                             try {
                                 while (true) {
                                     val event = awaitPointerEvent()
+                                    val pressed = event.changes.filter { it.pressed }
+                                    if (pressed.isEmpty()) {
+                                        break
+                                    }
+                                    if (pressed.size >= 2 && !triggeredHold) {
+                                        if (!multiTouchDetected) {
+                                            multiTouchDetected = true
+                                            holdJob?.cancel()
+                                            isUrlPillPressed = false
+                                            scope.launch { urlHoldProgress.snapTo(0f) }
+                                        }
+                                        val avgY = pressed.map { it.position.y }.average().toFloat()
+                                        if (twoFingerStartAvgY == null) {
+                                            twoFingerStartAvgY = avgY
+                                        } else if (!triggeredTwoFingerSwipe && twoFingerStartAvgY - avgY > twoFingerSwipeSlop) {
+                                            triggeredTwoFingerSwipe = true
+                                            pressed.forEach { it.consume() }
+                                            if (currentHapticsEnabled) {
+                                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                            }
+                                            currentOnTwoFingerDomainSwipeUp()
+                                        } else if (triggeredTwoFingerSwipe) {
+                                            pressed.forEach { it.consume() }
+                                        }
+                                        continue
+                                    }
+                                    if (multiTouchDetected) {
+                                        if (triggeredTwoFingerSwipe) {
+                                            pressed.forEach { it.consume() }
+                                        }
+                                        continue
+                                    }
+
                                     val change = event.changes.firstOrNull { it.id == down.id }
                                     if (change == null || !change.pressed) {
                                         break
@@ -1244,7 +1301,7 @@ fun MorphingDock(
                                     scope.launch {
                                         urlHoldProgress.animateTo(0f, tween(durationMillis = 160))
                                     }
-                                    if (!cancelledByMove) {
+                                    if (!cancelledByMove && !multiTouchDetected && !triggeredTwoFingerSwipe) {
                                         tick()
                                         currentOnOpenSearch(true)
                                     }
@@ -1450,7 +1507,7 @@ fun MorphingDock(
                             alpha = (1f - railImeHideFraction).coerceIn(0f, 1f)
                         },
                 )
-            } else {
+            } else if ((maxWidth - maxPanelWidth) / 2f >= 232.dp) {
                 TabletLeftEdgeNavBar(
                     tab = activeTab,
                     hapticsEnabled = hapticsEnabled,

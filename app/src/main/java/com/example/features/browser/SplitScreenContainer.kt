@@ -695,11 +695,14 @@ fun SplitScreenContainer(
         }
         AnimatedVisibility(
             visible = showDividerMenu && !isDraggingDivider && draggingPaneId == null,
-            enter = fadeIn(EwMotion.enterTween(140)) + scaleIn(
-                initialScale = 0.84f,
-                animationSpec = spring(dampingRatio = 0.64f, stiffness = 440f),
+            enter = fadeIn(EwMotion.enterTween(160)) + scaleIn(
+                initialScale = 0.82f,
+                animationSpec = EwMotion.SpatialSpringFloat,
             ),
-            exit = fadeOut(EwMotion.exitTween(110)) + scaleOut(targetScale = 0.88f),
+            exit = fadeOut(EwMotion.exitTween(120)) + scaleOut(
+                targetScale = 0.84f,
+                animationSpec = EwMotion.exitTween(130),
+            ),
             modifier = Modifier
                 .align(Alignment.Center)
                 .offset { dividerAnchorOffset }

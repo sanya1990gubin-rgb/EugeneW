@@ -5,6 +5,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,7 +84,7 @@ data class ReaderBlock(
 
 enum class ReaderSurface(val label: String) {
     PAPER("Светлая"),
-    SEPIA("Сепия"),
+    SEPIA("Серая"),
     NIGHT("Тёмная"),
 }
 
@@ -146,14 +148,14 @@ fun ReaderModeOverlay(
     }
 
     val bg = when (surface) {
-        ReaderSurface.PAPER -> Color(0xFFFBF9F5)
-        ReaderSurface.SEPIA -> Color(0xFFF3E9D7)
-        ReaderSurface.NIGHT -> Color(0xFF141518)
+        ReaderSurface.PAPER -> Color(0xFFF8F8FA)
+        ReaderSurface.SEPIA -> Color(0xFFE6E6EA)
+        ReaderSurface.NIGHT -> Color(0xFF141417)
     }
     val fg = when (surface) {
-        ReaderSurface.PAPER -> Color(0xFF1D1B18)
-        ReaderSurface.SEPIA -> Color(0xFF3E3122)
-        ReaderSurface.NIGHT -> Color(0xFFECEAE4)
+        ReaderSurface.PAPER -> Color(0xFF18181B)
+        ReaderSurface.SEPIA -> Color(0xFF232327)
+        ReaderSurface.NIGHT -> Color(0xFFEDEDEF)
     }
     val muted = fg.copy(alpha = 0.62f)
     val t = enterProgress.value
@@ -229,25 +231,35 @@ fun ReaderModeOverlay(
                 ) {
                     ReaderSurface.entries.forEach { mode ->
                         val chipColor = when (mode) {
-                            ReaderSurface.PAPER -> Color(0xFFFBF9F5)
-                            ReaderSurface.SEPIA -> Color(0xFFEAD9BA)
-                            ReaderSurface.NIGHT -> Color(0xFF1F2126)
+                            ReaderSurface.PAPER -> Color(0xFFF8F8FA)
+                            ReaderSurface.SEPIA -> Color(0xFFD9D9DF)
+                            ReaderSurface.NIGHT -> Color(0xFF1C1C20)
                         }
                         val selected = mode == surface
-                        Surface(
-                            onClick = { surface = mode },
-                            shape = CircleShape,
-                            color = chipColor,
-                            shadowElevation = if (selected) 2.dp else 0.dp,
-                            border = androidx.compose.foundation.BorderStroke(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) accentColor else fg.copy(alpha = 0.25f),
-                            ),
+                        val chipInteraction = remember { MutableInteractionSource() }
+                        Box(
                             modifier = Modifier
                                 .size(48.dp)
-                                .padding(9.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = chipInteraction,
+                                    indication = null,
+                                    onClick = { surface = mode },
+                                )
                                 .testTag("reader_surface_${mode.name.lowercase()}"),
-                        ) {}
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = chipColor,
+                                shadowElevation = if (selected) 2.dp else 0.dp,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) accentColor else fg.copy(alpha = 0.25f),
+                                ),
+                                modifier = Modifier.size(30.dp),
+                            ) {}
+                        }
                     }
                 }
 

@@ -296,4 +296,11 @@
     <string name="download_no_app_opening_folder">Нет приложения для открытия — открываю загрузки</string>
     <string name="download_open_explorer_hint">Откройте папку «Загрузки» в проводнике</string>
     <string name="quick_menu_split_screen">Два окна</string>
+    <string name="settings_folder_beta">Бета</string>
+    <string name="settings_folder_beta_desc">Экспериментальные функции и интерфейсы</string>
+    <string name="beta_unlocked_toast">Вкладка «Бета» разблокирована</string>
+    <string name="beta_google_ui_desc">Включает перерисованный монохромный интерфейс Google вместо стандартного</string>
+    <string name="pull_cord_refresh_title">Обновление шнуром из угла</string>
+    <string name="pull_cord_refresh_desc">Свайп из правого верхнего угла опускает верёвку — потяните для вспышки и перезагрузки</string>
+    <string name="pull_cord_refresh_cd">Шнур обновления страницы. Потяните вниз для перезагрузки</string>
 </resources>

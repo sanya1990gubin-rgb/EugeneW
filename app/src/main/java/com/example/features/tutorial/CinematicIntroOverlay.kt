@@ -242,7 +242,7 @@ fun CinematicIntroOverlay(
             val interiorBaseR = logoWidthPx * 0.0255f
             logoPoints.mapIndexed { idx, p ->
                 val edgeAng = (idx * 2.39996f) + rng.nextFloat() * 0.5f
-                val distNorm = 0.72f + rng.nextFloat() * 0.55f
+                val distNorm = 1.02f + rng.nextFloat() * 0.42f
                 val jitter = 0.92f + rng.nextFloat() * 0.16f
                 val baseR = if (p.isContour) contourBaseR else interiorBaseR
                 IntroDroplet(
@@ -308,8 +308,8 @@ fun CinematicIntroOverlay(
                     }
                     list.add(
                         IntroDroplet(
-                            startX = (cx / wPx) + cos(spawnAngle) * (0.45f + rng.nextFloat() * 0.35f),
-                            startY = (cy / hPx) + sin(spawnAngle) * (0.42f + rng.nextFloat() * 0.30f),
+                            startX = (cx / wPx) + cos(spawnAngle) * (0.92f + rng.nextFloat() * 0.36f),
+                            startY = (cy / hPx) + sin(spawnAngle) * (0.86f + rng.nextFloat() * 0.34f),
                             targetX = cx + cos(ang) * halfW,
                             targetY = cy + sin(ang) * halfH,
                             delayFrac = (i % 6) * 0.06f + btnIdx * 0.06f,
@@ -333,8 +333,8 @@ fun CinematicIntroOverlay(
         val firstLogoPt = logoDroplets.firstOrNull()
         val seedEndX = homeLogoCenterX + (firstLogoPt?.targetX ?: (-logoWidthPx * 0.42f))
         val seedEndY = homeLogoCenterY + (firstLogoPt?.targetY ?: 0f)
-        val seedStartX = wPx * 0.12f
-        val seedStartY = hPx * 0.78f
+        val seedStartX = -wPx * 0.14f
+        val seedStartY = hPx * 1.12f
         val seedCurveMidX = wPx * 0.78f
         val seedCurveMidY = hPx * 0.56f
         val invSeed = 1f - seedTrackT
@@ -366,7 +366,7 @@ fun CinematicIntroOverlay(
         val logoConnectDistPx = logoWidthPx * 0.068f
         val buttonConnectDistPx = with(density) { 46.dp.toPx() }
         val connectDistSq = buttonConnectDistPx * buttonConnectDistPx
-        val seedAppear = smoothEaseOutCubic(phaseProgress(t, 0.30f, 0.85f))
+        val seedAppear = if (t >= 0.30f) 1f else 0f
         val seedRadiusPx = with(density) { 9.5.dp.toPx() } * seedAppear
 
         // Позиция логотипа в экранных координатах с учётом 3D-камеры
@@ -455,16 +455,12 @@ fun CinematicIntroOverlay(
                             prArr[0] = (seedRadiusPx * (1f - settleSeed) + targetR * settleSeed) * camZoom
                         } else {
                             val localP = smoothEaseOutCubic(((assembleLogoT - d.delayFrac) / (1f - d.delayFrac)).coerceIn(0f, 1f))
-                            if (localP <= 0.005f) {
-                                prArr[i] = 0f
-                                continue
-                            }
                             val wx = d.startX * cw * (1f - localP) + (homeLogoCenterX + d.targetX) * localP
                             val wy = d.startY * ch * (1f - localP) + (homeLogoCenterY + d.targetY) * localP
                             pxArr[i] = (wx - camFocusX) * camZoom + cw * 0.5f
                             pyArr[i] = (wy - camFocusY) * camZoom + ch * 0.5f
                             val swell = 1f + silhouetteIn * (if (d.isContour) 0.14f else 0.35f)
-                            prArr[i] = d.radiusPx * localP * swell * camZoom
+                            prArr[i] = d.radiusPx * swell * camZoom
                         }
                     }
 
@@ -576,10 +572,9 @@ fun CinematicIntroOverlay(
                         for (i in 0 until gc) {
                             val d = group[i]
                             val localP = smoothEaseOutCubic(((buttonsGatherT - d.delayFrac) / (1f - d.delayFrac)).coerceIn(0f, 1f))
-                            if (localP <= 0.01f) continue
                             bxArr[i] = d.startX * cw * (1f - localP) + d.targetX * localP
                             byArr[i] = d.startY * ch * (1f - localP) + d.targetY * localP
-                            brArr[i] = d.radiusPx * localP * (1f + buttonPillSilhouetteIn * 0.65f)
+                            brArr[i] = d.radiusPx * (1f + buttonPillSilhouetteIn * 0.65f)
                         }
                         for (i in 0 until gc) {
                             if (brArr[i] <= 0.4f) continue

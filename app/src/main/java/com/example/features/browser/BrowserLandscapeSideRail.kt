@@ -9,6 +9,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,10 +46,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -90,14 +94,19 @@ fun BrowserLandscapeSideRail(
     onTabsQuickScrubEnd: (cancelled: Boolean) -> Unit = {},
     onBack: () -> Unit,
     onUrlBarClick: () -> Unit,
+    onTwoFingerDomainSwipeUp: () -> Unit = {},
     onTabsClick: () -> Unit,
     onMenuClick: () -> Unit,
     onMenuQuickSwipeStart: (Offset) -> Unit = {},
     onMenuQuickSwipeMove: (Offset) -> Unit = {},
     onMenuQuickSwipeEnd: (Offset, Boolean) -> Unit = { _, _ -> },
+    isCustomGoogleActive: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
+    val currentHaptics by rememberUpdatedState(hapticsEnabled)
+    val currentOnUrlBarClick by rememberUpdatedState(onUrlBarClick)
+    val currentOnTwoFingerSwipeUp by rememberUpdatedState(onTwoFingerDomainSwipeUp)
     val backInteraction = remember { MutableInteractionSource() }
     val searchInteraction = remember { MutableInteractionSource() }
     val tabsInteraction = remember { MutableInteractionSource() }
@@ -166,17 +175,55 @@ fun BrowserLandscapeSideRail(
                     }
                 }
                 .ewPressScale(searchInteraction, pressedScale = 0.88f)
-                .clickable(
-                    interactionSource = searchInteraction,
-                    indication = null,
-                    onClick = {
-                        tick()
-                        onUrlBarClick()
-                    },
-                )
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var multiTouch = false
+                        var triggeredSwipe = false
+                        var startAvgY: Float? = null
+                        var cancelledByMove = false
+                        val swipeThresholdPx = viewConfiguration.touchSlop * 1.4f
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size >= 2) {
+                                multiTouch = true
+                                val avgY = pressed.map { it.position.y }.average().toFloat()
+                                if (startAvgY == null) {
+                                    startAvgY = avgY
+                                } else if (!triggeredSwipe && startAvgY - avgY > swipeThresholdPx) {
+                                    triggeredSwipe = true
+                                    pressed.forEach { it.consume() }
+                                    if (currentHaptics) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    }
+                                    currentOnTwoFingerSwipeUp()
+                                }
+                            } else if (!multiTouch) {
+                                val c = pressed.first()
+                                if ((c.position - c.previousPosition).getDistance() > viewConfiguration.touchSlop * 2f) {
+                                    cancelledByMove = true
+                                }
+                            }
+                        }
+
+                        if (!multiTouch && !triggeredSwipe && !cancelledByMove) {
+                            if (currentHaptics) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                            currentOnUrlBarClick()
+                        }
+                    }
+                }
                 .semantics {
                     contentDescription = searchCd
                     role = Role.Button
+                    onClick {
+                        currentOnUrlBarClick()
+                        true
+                    }
                 }
                 .testTag("landscape_rail_search_button"),
         ) {
@@ -186,7 +233,7 @@ fun BrowserLandscapeSideRail(
             ) {
                 Icon(
                     imageVector = when {
-                        tab.isHome -> Icons.Rounded.Search
+                        tab.isHome || (isCustomGoogleActive && GoogleSearchUrlHelper.isGoogleSearchOrHomeUrl(tab.url)) -> Icons.Rounded.Search
                         tab.isSecure -> Icons.Rounded.Lock
                         else -> Icons.Rounded.Public
                     },
@@ -248,8 +295,12 @@ fun BrowserLandscapeSideRail(
                 AnimatedContent(
                     targetState = isTabsExpanded,
                     transitionSpec = {
-                        (fadeIn() + scaleIn(initialScale = 0.7f))
-                            .togetherWith(fadeOut() + scaleOut(targetScale = 0.7f))
+                        (fadeIn(com.example.core.motion.EwMotion.enterTween(160)) +
+                            scaleIn(initialScale = 0.78f, animationSpec = com.example.core.motion.EwMotion.SpatialSpringFloat))
+                            .togetherWith(
+                                fadeOut(com.example.core.motion.EwMotion.exitTween(110)) +
+                                    scaleOut(targetScale = 0.80f, animationSpec = com.example.core.motion.EwMotion.exitTween(110)),
+                            )
                     },
                     label = "landscape_tabs_badge_mode",
                 ) { expanded ->

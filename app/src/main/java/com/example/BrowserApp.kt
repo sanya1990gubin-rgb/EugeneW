@@ -8,7 +8,9 @@ import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import kotlinx.coroutines.CancellationException
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -56,6 +58,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -136,7 +139,9 @@ import com.example.engine.WebFileChooserRequest
 import com.example.features.browser.BrowserScreen
 import com.example.features.browser.CustomFilePickerOverlay
 import com.example.features.browser.FloatingVideoOverlay
+import com.example.features.browser.GoogleSearchUrlHelper
 import com.example.features.browser.ImageActionSheetOverlay
+import com.example.features.browser.PixelBackState
 import com.example.features.browser.ImageLongPressRequest
 import com.example.features.browser.ImageViewerOverlay
 import com.example.features.browser.LinkPeekPreviewOverlay
@@ -168,6 +173,7 @@ import com.example.features.settings.DefaultBrowserHelper
 import com.example.features.settings.DefaultBrowserPromptDialog
 import com.example.features.settings.PermissionsPromptDialog
 import com.example.features.settings.SettingsPullMorphOverlay
+import com.example.features.settings.SitePermissionsSheetOverlay
 import com.example.features.tabs.TabsPullMorphOverlay
 import com.example.features.tutorial.CinematicIntroOverlay
 import com.example.features.tutorial.InteractiveTutorialOverlay
@@ -262,25 +268,9 @@ fun BrowserApp(
     val effectiveAnimationMode = rememberEffectiveAnimationMode(state.settings)
     val isOnline = rememberIsOnline()
     val isDarkSurface = NaturalBlurDefaults.isSurfaceDark()
-    val siteAccentRaw = if (state.settings.siteThemeColorEnabled && !activeTab.isHome && activeTab.siteThemeColorArgb != null) {
-        SiteThemeExtractor.adaptForTheme(
-            rawArgb = activeTab.siteThemeColorArgb,
-            isDark = isDarkSurface,
-            fallback = MaterialTheme.colorScheme.primary,
-        )
-    } else {
-        null
-    }
-    val siteAccentColor = if (siteAccentRaw != null) {
-        animateColorAsState(
-            targetValue = siteAccentRaw,
-            animationSpec = EwMotion.enterTween(360),
-            label = "app_site_accent",
-        ).value
-    } else {
-        null
-    }
-    val effectiveAccentColor = siteAccentColor ?: MaterialTheme.colorScheme.primary
+    // Строгая монохромная тема: отключаем окраску интерфейса цветом сайта (включая красный).
+    val siteAccentColor: Color? = null
+    val effectiveAccentColor = MaterialTheme.colorScheme.primary
 
     var linkPeekRequest by remember { mutableStateOf<LinkPeekRequest?>(null) }
     var imageActionRequest by remember { mutableStateOf<ImageLongPressRequest?>(null) }
@@ -303,6 +293,8 @@ fun BrowserApp(
     // КРИТИЧЕСКИ ВАЖНО: captureForPills включает GraphicsLayer.record() для живого блюра Главного экрана.
     // Когда открыт Split Screen или плавающие окна с WebView, его ОБЯЗАТЕЛЬНО нужно выключать,
     // иначе запись аппаратного WebView в RenderNode вызывает фатальный краш на Android 12+.
+    var isCustomGoogleActive by remember { mutableStateOf(false) }
+    val pixelBackState = remember { PixelBackState() }
     val isSingleHomeScreen = activeTab.isHome && state.splitScreen == null && !hasFloatingWindows
 
     LaunchedEffect(state.tabs) {
@@ -580,6 +572,7 @@ fun BrowserApp(
     var nearbyShareUrl by remember { mutableStateOf("") }
     var nearbyShareInitialTab by remember { mutableStateOf(NearbyShareTab.BLUETOOTH) }
     var receivedNearbyUrl by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var sitePermissionsMenuVisible by remember { mutableStateOf(false) }
 
     val resolveLinkMenuHoveredIndex: (Offset) -> Int? = { rootPos ->
         val valid = linkMenuItemBounds
@@ -1066,25 +1059,62 @@ fun BrowserApp(
         nearbyShareVisible ||
         receivedNearbyUrl != null
 
-    BackHandler(
-        enabled = customVideoView != null ||
-            floatingVideoView != null ||
-            pageImagesSheetVisible ||
-            imageViewerRequest != null ||
-            imageActionRequest != null ||
-            linkPeekRequest != null ||
-            readerArticle != null ||
-            state.isClippingsOverlayOpen ||
-            anyFrostedDialogOpen ||
-            linkMenuVisible ||
-            menuQuickSwipeVisible ||
-            anyOverlayOrPull ||
-            showCinematicIntro ||
-            isModalTutorial ||
-            hasFloatingWindows ||
-            state.splitScreen != null ||
-            (!activeTab.isHome && activeTab.canGoBack),
-    ) {
+    val hasBlockingOverlay = customVideoView != null ||
+        floatingVideoView != null ||
+        pageImagesSheetVisible ||
+        imageViewerRequest != null ||
+        imageActionRequest != null ||
+        linkPeekRequest != null ||
+        readerArticle != null ||
+        state.isClippingsOverlayOpen ||
+        anyFrostedDialogOpen ||
+        linkMenuVisible ||
+        sitePermissionsMenuVisible ||
+        menuQuickSwipeVisible ||
+        anyOverlayOrPull ||
+        showCinematicIntro ||
+        isModalTutorial ||
+        hasFloatingWindows ||
+        state.splitScreen != null
+
+    PredictiveBackHandler(
+        enabled = !hasBlockingOverlay && !activeTab.isHome && activeTab.canGoBack,
+    ) { progressFlow ->
+        var lastEdge = 0
+        var lastProgress = 0f
+        var crossed = false
+        try {
+            progressFlow.collect { backEvent ->
+                lastEdge = backEvent.swipeEdge
+                lastProgress = backEvent.progress
+                val p = (backEvent.progress * 1.15f).coerceIn(0f, 1.2f)
+                if (!crossed && backEvent.progress >= 0.35f) {
+                    crossed = true
+                    if (state.settings.hapticsEnabled) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                }
+                pixelBackState.snapProgress(
+                    value = p,
+                    edge = backEvent.swipeEdge,
+                    isForward = false,
+                    anchorY = backEvent.touchY,
+                    isSystemGesture = true,
+                    thresholdReached = crossed,
+                )
+            }
+            if (lastProgress >= 0.05f && effectiveAnimationMode != AnimationMode.OFF) {
+                pixelBackState.animateCommit { viewModel.goBack() }
+            } else {
+                viewModel.goBack()
+                pixelBackState.progress.snapTo(0f)
+            }
+        } catch (_: CancellationException) {
+            pixelBackState.animateCancel()
+        }
+    }
+
+    BackHandler(enabled = hasBlockingOverlay) {
         when {
             customVideoView != null -> webViewPool.exitFullscreenVideo()
             floatingVideoView != null -> {
@@ -1108,6 +1138,7 @@ fun BrowserApp(
                 linkMenuVisible = false
                 linkMenuHoveredIndex = null
             }
+            sitePermissionsMenuVisible -> sitePermissionsMenuVisible = false
             menuQuickSwipeVisible -> {
                 menuQuickSwipeVisible = false
                 menuQuickSwipeHoveredIndex = null
@@ -1124,7 +1155,6 @@ fun BrowserApp(
             isModalTutorial -> viewModel.completeTutorial()
             hasFloatingWindows -> floatingWindows = emptyList()
             state.splitScreen != null -> viewModel.closeSplitScreen()
-            !activeTab.isHome && activeTab.canGoBack -> viewModel.goBack()
         }
     }
 
@@ -1155,6 +1185,10 @@ fun BrowserApp(
 
     // Ensure frosted dialogs always receive a fresh blurred WebView snapshot on non-home pages
     val anySnapshotDialogOpen = anyFrostedDialogOpen ||
+        sitePermissionsMenuVisible ||
+        state.pendingDownload != null ||
+        state.pendingPermission != null ||
+        state.pendingExternalIntent != null ||
         showPermissionsPrompt ||
         showDefaultBrowserPrompt
     LaunchedEffect(anySnapshotDialogOpen, activeTab.id, isSingleHomeScreen, state.settings.lowEndDeviceMode) {
@@ -1172,6 +1206,7 @@ fun BrowserApp(
     val isHomeOverlayCovered = anyOverlayOrPull ||
         anyFrostedDialogOpen ||
         linkMenuVisible ||
+        sitePermissionsMenuVisible ||
         menuQuickSwipeVisible ||
         linkPeekRequest != null ||
         readerArticle != null ||
@@ -1213,6 +1248,11 @@ fun BrowserApp(
         isOverlayActive = state.isAnyOverlayOpen ||
             anyFrostedDialogOpen ||
             linkMenuVisible ||
+            sitePermissionsMenuVisible ||
+            menuQuickSwipeVisible ||
+            state.pendingDownload != null ||
+            state.pendingPermission != null ||
+            state.pendingExternalIntent != null ||
             showPermissionsPrompt ||
             showDefaultBrowserPrompt ||
             activeFileChooserRequest != null,
@@ -1244,6 +1284,15 @@ fun BrowserApp(
             if (linkMenuVisible) {
                 linkMenuVisible = false
                 linkMenuHoveredIndex = null
+                return@NaturalBlurHost
+            }
+            if (sitePermissionsMenuVisible) {
+                sitePermissionsMenuVisible = false
+                return@NaturalBlurHost
+            }
+            if (menuQuickSwipeVisible) {
+                menuQuickSwipeVisible = false
+                menuQuickSwipeHoveredIndex = null
                 return@NaturalBlurHost
             }
             if (showPermissionsPrompt || showDefaultBrowserPrompt || activeFileChooserRequest != null) {
@@ -1328,11 +1377,29 @@ fun BrowserApp(
                     label = "home_browser_transition",
                 ) { isHome ->
                     if (isHome) {
+                        var betaTapCount by remember { mutableIntStateOf(0) }
+                        var lastBetaTapMs by remember { mutableLongStateOf(0L) }
+                        val betaUnlockedMsg = stringResource(R.string.beta_unlocked_toast)
                         InteractiveLogoCanvas(
                             showBackgroundDots = state.settings.backgroundDotsEnabled,
                             animationsEnabled = state.settings.animationsEnabled && effectiveAnimationMode != AnimationMode.OFF,
                             gyroPerspectiveEnabled = state.settings.gyroLogoPerspectiveEnabled && effectiveAnimationMode != AnimationMode.OFF,
                             isBackgroundPaused = isHomeOverlayCovered,
+                            onLogoTap = {
+                                if (!state.settings.betaUnlocked) {
+                                    val now = android.os.SystemClock.uptimeMillis()
+                                    betaTapCount = if (now - lastBetaTapMs > 1800L) 1 else betaTapCount + 1
+                                    lastBetaTapMs = now
+                                    if (betaTapCount == 5) {
+                                        betaTapCount = 0
+                                        viewModel.updateSettings { it.copy(betaUnlocked = true) }
+                                        if (state.settings.hapticsEnabled) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        }
+                                        Toast.makeText(context, betaUnlockedMsg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
                         )
                     } else {
                         val splitState = state.splitScreen
@@ -1359,6 +1426,7 @@ fun BrowserApp(
                             onBack = viewModel::goBack,
                             onForward = viewModel::goForward,
                             onDotRefresh = viewModel::reloadOrStop,
+                            onNavigateUrl = { url -> viewModel.submitSearch(rawInput = url) },
                             splitTabsCount = state.tabs.size,
                             onSplitOpenSettings = {
                                 viewModel.openSheet(ActiveSheet.SETTINGS)
@@ -1374,6 +1442,13 @@ fun BrowserApp(
                             },
                             snapshotBackdrop = orbBackdropBitmap,
                             isHomePaused = isHomeOverlayCovered,
+                            pixelBackState = pixelBackState,
+                            onEditGoogleQuery = { q ->
+                                viewModel.openSearch(prefillCurrentUrl = false, prefillOverride = q)
+                            },
+                            onGoogleRedesignActiveChange = { active ->
+                                isCustomGoogleActive = active
+                            },
                         )
                     }
                 }
@@ -1561,11 +1636,40 @@ fun BrowserApp(
                         }
                     }
                 },
+                isCustomGoogleActive = isCustomGoogleActive,
                 onPinnedDragDelta = handlePinnedDragDelta,
                 onPinnedDragEnd = handlePinnedDragEnd,
                 onSettingsDragDelta = handleSettingsDragDelta,
                 onSettingsDragEnd = handleSettingsDragEnd,
-                onOpenSearch = { prefill -> viewModel.openSearch(prefillCurrentUrl = prefill) },
+                onOpenSearch = { prefill ->
+                    val overrideQuery = if (
+                        prefill &&
+                        isCustomGoogleActive &&
+                        GoogleSearchUrlHelper.isGoogleSearchOrHomeUrl(activeTab.url)
+                    ) {
+                        GoogleSearchUrlHelper.extractQuery(activeTab.url)
+                    } else {
+                        null
+                    }
+                    viewModel.openSearch(prefillCurrentUrl = prefill, prefillOverride = overrideQuery)
+                },
+                onTwoFingerDomainSwipeUp = {
+                    val domain = activeTab.displayDomain.trim()
+                    if (activeTab.isHome || domain.isBlank()) {
+                        Toast.makeText(
+                            context,
+                            "Откройте сайт, чтобы настроить разрешения",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        menuQuickSwipeVisible = false
+                        menuQuickSwipeHoveredIndex = null
+                        linkMenuVisible = false
+                        linkMenuHoveredIndex = null
+                        viewModel.dismissOverlays()
+                        sitePermissionsMenuVisible = true
+                    }
+                },
                 onQueryChange = viewModel::updateSearchQuery,
                 onSubmitSearch = { input -> viewModel.submitSearch(rawInput = input) },
                 onFavoriteButtonClick = handleFavoriteButtonClick,
@@ -1661,6 +1765,23 @@ fun BrowserApp(
                 },
             )
             }
+
+            // Меню настроек разрешений сайта по свайпу двумя пальцами вверх по домену
+            val currentSiteDomain = activeTab.displayDomain.trim()
+            SitePermissionsSheetOverlay(
+                visible = sitePermissionsMenuVisible && !activeTab.isHome && currentSiteDomain.isNotBlank(),
+                domain = currentSiteDomain,
+                isSecure = activeTab.isSecure,
+                settings = state.settings,
+                policy = state.sitePolicies[currentSiteDomain],
+                anchorBoundsInRoot = compactUrlPillBounds,
+                backdropSnapshot = orbBackdropBitmap,
+                hapticsEnabled = state.settings.hapticsEnabled,
+                blurEnabled = !state.settings.lowEndDeviceMode,
+                onUpdateSitePolicy = viewModel::updateSitePolicy,
+                onResetSitePolicy = viewModel::resetSitePolicy,
+                onDismiss = { sitePermissionsMenuVisible = false },
+            )
 
             // Всплывающее меню с блюром при свайпе вверх по кнопке «три точки»
             val isLandscapeQuickMenu = androidx.compose.ui.platform.LocalConfiguration.current.let {
@@ -1916,6 +2037,7 @@ fun BrowserApp(
                     }
                 },
                 onDismiss = viewModel::dismissPendingDownload,
+                backdropSnapshot = orbBackdropBitmap,
             )
 
             // Подтверждение разрешений сайтов (камера, микрофон, геопозиция)
@@ -1933,6 +2055,7 @@ fun BrowserApp(
                         webViewPool.respondSitePermission(req.id, allow = false)
                     }
                 },
+                backdropSnapshot = orbBackdropBitmap,
             )
 
             // Подтверждение перехода во внешнее приложение (mailto, tel, sms, geo, tg)
@@ -1952,6 +2075,7 @@ fun BrowserApp(
                     }
                 },
                 onDismiss = viewModel::dismissPendingExternalIntent,
+                backdropSnapshot = orbBackdropBitmap,
             )
 
             // Native offline QR code generator dialog

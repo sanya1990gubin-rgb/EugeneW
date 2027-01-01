@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,8 +81,10 @@ fun InteractiveLogoCanvas(
     gyroPerspectiveEnabled: Boolean = true,
     isBackgroundPaused: Boolean = false,
     applySystemBarInsets: Boolean = true,
+    onLogoTap: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val currentOnLogoTap by rememberUpdatedState(onLogoTap)
     val view = LocalView.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -383,6 +386,7 @@ fun InteractiveLogoCanvas(
                                     }
                                 }
                                 released -> {
+                                    currentOnLogoTap()
                                     val isDoubleTap = (releaseTimeMillis - lastTapUpMillis) in 1..doubleTapWindowMs
                                     if (isDoubleTap) {
                                         lastTapUpMillis = 0L

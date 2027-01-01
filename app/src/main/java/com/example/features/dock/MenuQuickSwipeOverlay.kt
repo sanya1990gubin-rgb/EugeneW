@@ -6,10 +6,12 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -142,6 +144,27 @@ fun resolveQuickMenuHoveredIndex(
             rootPos.y <= rect.bottom + 6f
     }
     return if (found >= 0) found else null
+}
+
+/**
+ * Детерминированные границы пунктов быстрого меню на случай мгновенного свайпа вверх,
+ * пока Compose ещё не завершил первый кадр layout и масштабирования.
+ */
+fun computeQuickMenuFallbackBounds(
+    itemCount: Int,
+    cardLeftPx: Float,
+    cardTopPx: Float,
+    cardWidthPx: Float,
+    rowHeightPx: Float,
+    innerPaddingPx: Float,
+): List<Rect> = List(itemCount.coerceAtLeast(0)) { index ->
+    val top = cardTopPx + innerPaddingPx + rowHeightPx * index
+    Rect(
+        left = cardLeftPx + innerPaddingPx,
+        top = top,
+        right = cardLeftPx + cardWidthPx - innerPaddingPx,
+        bottom = top + rowHeightPx,
+    )
 }
 
 /**
@@ -310,6 +333,15 @@ fun MenuQuickSwipeOverlay(
     val rowShape = remember { RoundedCornerShape(18.dp) }
     val itemBounds = remember(items.size) { MutableList(items.size) { Rect.Zero } }
 
+    LaunchedEffect(visible) {
+        if (!visible) {
+            for (i in itemBounds.indices) {
+                itemBounds[i] = Rect.Zero
+            }
+            onItemBoundsChanged(emptyList())
+        }
+    }
+
     LaunchedEffect(hoveredIndex, visible) {
         if (visible && hoveredIndex != null && hapticsEnabled) {
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -328,15 +360,16 @@ fun MenuQuickSwipeOverlay(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val screenW = with(density) { maxWidth.toPx() }
         val screenH = with(density) { maxHeight.toPx() }
+        val resolvedIsLandscape = maxWidth > maxHeight
         val cardW = with(density) { QuickMenuCardWidth.toPx() }
-        val cardH = with(density) {
-            (QuickMenuRowHeight * items.size + QuickMenuInnerPadding * 2).toPx()
-        }
+        val rowH = with(density) { QuickMenuRowHeight.toPx() }
+        val innerPad = with(density) { QuickMenuInnerPadding.toPx() }
+        val cardH = rowH * items.size + innerPad * 2f
         val edgePad = with(density) { 12.dp.toPx() }
         val gapFromBtn = with(density) { 36.dp.toPx() }
 
-        val targetOffset = remember(anchorCenterInRoot, isLandscape, screenW, screenH, cardW, cardH) {
-            if (isLandscape) {
+        val targetOffset = remember(anchorCenterInRoot, resolvedIsLandscape, screenW, screenH, cardW, cardH) {
+            if (resolvedIsLandscape) {
                 val anchorX = if (anchorCenterInRoot != Offset.Zero) anchorCenterInRoot.x else screenW - edgePad * 3f
                 val anchorY = if (anchorCenterInRoot != Offset.Zero) anchorCenterInRoot.y else screenH * 0.75f
                 val x = (anchorX - cardW - gapFromBtn).coerceIn(edgePad, (screenW - cardW - edgePad).coerceAtLeast(edgePad))
@@ -354,11 +387,30 @@ fun MenuQuickSwipeOverlay(
             }
         }
 
+        val fallbackBounds = remember(items.size, targetOffset, cardW, rowH, innerPad) {
+            computeQuickMenuFallbackBounds(
+                itemCount = items.size,
+                cardLeftPx = targetOffset.x.toFloat(),
+                cardTopPx = targetOffset.y.toFloat(),
+                cardWidthPx = cardW,
+                rowHeightPx = rowH,
+                innerPaddingPx = innerPad,
+            )
+        }
+
+        LaunchedEffect(visible, fallbackBounds) {
+            if (visible) {
+                if (itemBounds.all { it == Rect.Zero }) {
+                    onItemBoundsChanged(fallbackBounds)
+                }
+            }
+        }
+
         // Полупрозрачная тёмная вуаль позади меню — закрывает при нажатии мимо
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(100)),
+            enter = fadeIn(EwMotion.enterTween(150)),
+            exit = fadeOut(EwMotion.exitTween(120)),
         ) {
             Box(
                 modifier = Modifier
@@ -372,19 +424,28 @@ fun MenuQuickSwipeOverlay(
             )
         }
 
+        val origin = if (resolvedIsLandscape) TransformOrigin(1f, 0.85f) else TransformOrigin(0.88f, 1f)
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(120)) +
+            enter = fadeIn(EwMotion.enterTween(140)) +
+                expandVertically(
+                    expandFrom = Alignment.Bottom,
+                    animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
+                ) +
                 scaleIn(
                     initialScale = 0.84f,
-                    transformOrigin = if (isLandscape) TransformOrigin(1f, 0.85f) else TransformOrigin(0.88f, 1f),
-                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+                    transformOrigin = origin,
+                    animationSpec = EwMotion.SpatialSpringFloat,
                 ),
-            exit = fadeOut(tween(90)) +
+            exit = fadeOut(EwMotion.exitTween(100)) +
+                shrinkVertically(
+                    shrinkTowards = Alignment.Bottom,
+                    animationSpec = EwMotion.exitTween(120),
+                ) +
                 scaleOut(
-                    targetScale = 0.88f,
-                    transformOrigin = if (isLandscape) TransformOrigin(1f, 0.85f) else TransformOrigin(0.88f, 1f),
-                    animationSpec = tween(100),
+                    targetScale = 0.86f,
+                    transformOrigin = origin,
+                    animationSpec = EwMotion.exitTween(110),
                 ),
             modifier = Modifier.offset { targetOffset },
         ) {

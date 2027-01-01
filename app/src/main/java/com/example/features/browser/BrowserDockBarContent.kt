@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -246,6 +247,7 @@ fun BrowserDockBarContent(
     onMenuQuickSwipeMove: (Offset) -> Unit = {},
     onMenuQuickSwipeEnd: (Offset, Boolean) -> Unit = { _, _ -> },
     siteAccentColor: Color? = null,
+    isCustomGoogleActive: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
@@ -381,32 +383,58 @@ fun BrowserDockBarContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
+                    val customGoogleQuery = remember(tab.url, isCustomGoogleActive) {
+                        if (isCustomGoogleActive && GoogleSearchUrlHelper.isGoogleSearchOrHomeUrl(tab.url)) {
+                            GoogleSearchUrlHelper.extractQuery(tab.url).ifBlank { "Google" }
+                        } else {
+                            null
+                        }
+                    }
+                    val isShowingSearchQuery = customGoogleQuery != null
                     AnimatedContent(
-                        targetState = tab.isSecure,
+                        targetState = if (isShowingSearchQuery) 2 else if (tab.isSecure) 1 else 0,
                         transitionSpec = {
-                            (fadeIn() + scaleIn(initialScale = 0.65f)).togetherWith(fadeOut() + scaleOut(targetScale = 0.65f))
+                            (fadeIn(com.example.core.motion.EwMotion.enterTween(180)) +
+                                scaleIn(initialScale = 0.78f, animationSpec = com.example.core.motion.EwMotion.SpatialSpringFloat))
+                                .togetherWith(
+                                    fadeOut(com.example.core.motion.EwMotion.exitTween(120)) +
+                                        scaleOut(targetScale = 0.82f, animationSpec = com.example.core.motion.EwMotion.exitTween(120)),
+                                )
                         },
                         label = "url_security_icon",
-                    ) { secure ->
+                    ) { iconMode ->
                         Icon(
-                            imageVector = if (secure) Icons.Rounded.Lock else Icons.Rounded.Public,
-                            contentDescription = if (secure) {
-                                stringResource(R.string.secure_connection_cd)
-                            } else {
-                                stringResource(R.string.insecure_connection_cd)
+                            imageVector = when (iconMode) {
+                                2 -> Icons.Rounded.Search
+                                1 -> Icons.Rounded.Lock
+                                else -> Icons.Rounded.Public
+                            },
+                            contentDescription = when (iconMode) {
+                                2 -> stringResource(R.string.search_placeholder)
+                                1 -> stringResource(R.string.secure_connection_cd)
+                                else -> stringResource(R.string.insecure_connection_cd)
                             },
                             tint = animatedSecurityTint,
                             modifier = Modifier.size(14.dp),
                         )
                     }
                     Spacer(modifier = Modifier.width(6.dp))
+                    val pillDisplayText = customGoogleQuery
+                        ?: tab.displayDomain.ifBlank { stringResource(R.string.search_placeholder) }
                     AnimatedContent(
-                        targetState = tab.displayDomain.ifBlank { stringResource(R.string.search_placeholder) },
-                        transitionSpec = { fadeIn().togetherWith(fadeOut()) },
+                        targetState = pillDisplayText,
+                        transitionSpec = {
+                            (fadeIn(com.example.core.motion.EwMotion.enterTween(180)) +
+                                scaleIn(initialScale = 0.94f, animationSpec = com.example.core.motion.EwMotion.enterTween(180)))
+                                .togetherWith(
+                                    fadeOut(com.example.core.motion.EwMotion.exitTween(120)) +
+                                        scaleOut(targetScale = 0.95f, animationSpec = com.example.core.motion.EwMotion.exitTween(120)),
+                                )
+                        },
                         label = "url_domain_text",
-                    ) { domain ->
+                    ) { labelText ->
                         Text(
-                            text = domain,
+                            text = labelText,
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -474,7 +502,12 @@ fun BrowserDockBarContent(
                     AnimatedContent(
                         targetState = isTabsExpanded,
                         transitionSpec = {
-                            (fadeIn() + scaleIn(initialScale = 0.7f)).togetherWith(fadeOut() + scaleOut(targetScale = 0.7f))
+                            (fadeIn(com.example.core.motion.EwMotion.enterTween(160)) +
+                                scaleIn(initialScale = 0.78f, animationSpec = com.example.core.motion.EwMotion.SpatialSpringFloat))
+                                .togetherWith(
+                                    fadeOut(com.example.core.motion.EwMotion.exitTween(110)) +
+                                        scaleOut(targetScale = 0.80f, animationSpec = com.example.core.motion.EwMotion.exitTween(110)),
+                                )
                         },
                         label = "tabs_badge_mode",
                     ) { expanded ->
@@ -489,7 +522,12 @@ fun BrowserDockBarContent(
                             AnimatedContent(
                                 targetState = if (tabsCount > 99) "∞" else tabsCount.toString(),
                                 transitionSpec = {
-                                    (slideInVertically { -it } + fadeIn()).togetherWith(slideOutVertically { it } + fadeOut())
+                                    (slideInVertically(animationSpec = com.example.core.motion.EwMotion.enterTween(180)) { -it } +
+                                        fadeIn(com.example.core.motion.EwMotion.enterTween(160)))
+                                        .togetherWith(
+                                            slideOutVertically(animationSpec = com.example.core.motion.EwMotion.exitTween(140)) { it } +
+                                                fadeOut(com.example.core.motion.EwMotion.exitTween(120)),
+                                        )
                                 },
                                 label = "tabs_count_flip",
                             ) { countText ->

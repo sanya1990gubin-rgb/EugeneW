@@ -456,10 +456,8 @@ fun ConstellationNetworkBackground(
                         node.wobbleVel += (-195f * node.wobble - 12.5f * node.wobbleVel) * dt
                         node.wobble = (node.wobble + node.wobbleVel * dt).coerceIn(-0.24f, 0.36f)
 
-                        // Плавный вход и мягкое сжатие при удалении лишней точки
-                        if (node.retiring) {
-                            node.lifeScale = (node.lifeScale - dt * 1.35f).coerceAtLeast(0f)
-                        } else if (node.lifeScale < 1f) {
+                        // Плавный вход без сжатия в пустоте (лишние точки физически вливаются в ближайшего соседа!)
+                        if (!node.retiring && node.lifeScale < 1f) {
                             node.lifeScale = (node.lifeScale + dt * 2.4f).coerceAtMost(1f)
                         }
 
@@ -869,30 +867,94 @@ fun ConstellationNetworkBackground(
                                 z = spawnZ,
                                 targetZ = spawnZ,
                                 layerTimer = 5f + rng.nextFloat() * 10f,
-                                lifeScale = 0.85f,
+                                lifeScale = 1.0f,
                             )
                             nodes.add(newNode)
-                            // Вместо резкого удаления помечаем самую старую активную точку на плавное сжатие
+                            // Вместо исчезновения в пустоте выбираем активную точку, ближайшую к соседу,
+                            // чтобы она плавно подплыла и влилась в него как жидкая капля!
                             var activeCount = 0
-                            var oldestActiveIdx = -1
-                            for (ni in 0 until nodes.size) {
-                                if (!nodes[ni].retiring) {
-                                    if (oldestActiveIdx == -1) oldestActiveIdx = ni
-                                    activeCount++
+                            var bestCandidateIdx = -1
+                            var bestPairDistSq = Float.MAX_VALUE
+                            for (ni in 0 until nodes.size - 1) {
+                                val cand = nodes[ni]
+                                if (cand.retiring) continue
+                                activeCount++
+                                if (cand.glowPhase != PHASE_FREE) continue
+                                for (nj in 0 until nodes.size - 1) {
+                                    if (ni == nj || nodes[nj].retiring) continue
+                                    val other = nodes[nj]
+                                    val dxp = other.x - cand.x
+                                    val dyp = other.y - cand.y
+                                    val dSq = dxp * dxp + dyp * dyp
+                                    if (dSq < bestPairDistSq) {
+                                        bestPairDistSq = dSq
+                                        bestCandidateIdx = ni
+                                    }
                                 }
                             }
-                            if (activeCount > baseNodeCap && oldestActiveIdx >= 0) {
-                                nodes[oldestActiveIdx].retiring = true
+                            if (!newNode.retiring) activeCount++
+                            if (activeCount > baseNodeCap && bestCandidateIdx >= 0) {
+                                nodes[bestCandidateIdx].retiring = true
                             }
                         }
                         ci--
                     }
 
-                    // Аккуратно удаляем только полностью сжавшиеся точки со сдвигом матриц связей
+                    // 4. Лишние точки не тают в пустоте: они притягиваются и вливаются в ближайшего соседа
                     var ri = nodes.size - 1
                     while (ri >= 0) {
-                        if (nodes[ri].retiring && nodes[ri].lifeScale <= 0.005f) {
-                            removeNodeAt(ri)
+                        val ret = nodes[ri]
+                        if (ret.retiring) {
+                            var hostIdx = -1
+                            var hostDistSq = Float.MAX_VALUE
+                            for (hi in 0 until nodes.size) {
+                                if (hi == ri) continue
+                                val cand = nodes[hi]
+                                if (cand.retiring) continue
+                                val dxp = cand.x - ret.x
+                                val dyp = cand.y - ret.y
+                                val dSq = dxp * dxp + dyp * dyp
+                                if (dSq < hostDistSq) {
+                                    hostDistSq = dSq
+                                    hostIdx = hi
+                                }
+                            }
+                            if (hostIdx >= 0) {
+                                val host = nodes[hostIdx]
+                                ret.targetZ = host.targetZ
+                                val dxp = host.x - ret.x
+                                val dyp = host.y - ret.y
+                                val dist = sqrt(hostDistSq).coerceAtLeast(0.001f)
+                                val absorbDist = (host.radius * depthScale(host.z) * 0.72f).coerceAtLeast(2.5f)
+                                if (dist <= absorbDist) {
+                                    // Полное слияние внутри тела соседа — даём лёгкий жидкий импульс
+                                    host.wobbleVel += 3.2f
+                                    host.energy = maxOf(host.energy, 0.35f)
+                                    removeNodeAt(ri)
+                                } else {
+                                    val ux = dxp / dist
+                                    val uy = dyp / dist
+                                    val pullSpeed = (180f + (1f - (dist / connectDistPx).coerceIn(0f, 1f)) * 220f)
+                                    val blend = (dt * 7.5f).coerceAtMost(1f)
+                                    ret.vx += (ux * pullSpeed - ret.vx) * blend
+                                    ret.vy += (uy * pullSpeed - ret.vy) * blend
+                                    val pIdx = if (ri < hostIdx) ri * MAX_NODES_CAP + hostIdx else hostIdx * MAX_NODES_CAP + ri
+                                    if (dist < connectDistPx) {
+                                        severedUntil[pIdx] = 0f
+                                        linkStrength[pIdx] = maxOf(linkStrength[pIdx], 0.92f)
+                                    }
+                                    ret.pullDx = ux
+                                    ret.pullDy = uy
+                                    ret.pullWeight = (1f - (dist / connectDistPx).coerceIn(0f, 1f)).coerceIn(0.25f, 1f)
+                                }
+                            } else {
+                                // Запасной вариант: если соседей нет — плавно уводим за ближайший край экрана
+                                if (ret.x < -pad || ret.x > w + pad || ret.y < -pad || ret.y > h + pad) {
+                                    removeNodeAt(ri)
+                                } else {
+                                    ret.vx = if (ret.x < w * 0.5f) -maxBaseSpeedPx * 2f else maxBaseSpeedPx * 2f
+                                }
+                            }
                         }
                         ri--
                     }

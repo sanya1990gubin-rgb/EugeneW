@@ -113,20 +113,10 @@ object SiteThemeExtractor {
     }
 
     /**
-     * Мягко адаптирует цвет сайта под текущую тему, чтобы текст и иконки оставались читаемыми.
+     * Сохраняет строгую монохромную палитру браузера, не допуская цветных (включая красных) акцентов с сайтов.
      */
-    fun adaptForTheme(rawArgb: Long?, isDark: Boolean, fallback: Color): Color {
-        if (rawArgb == null) return fallback
-        val hsv = FloatArray(3)
-        AndroidColor.colorToHSV(rawArgb.toInt(), hsv)
-        hsv[1] = hsv[1].coerceIn(0.22f, 0.72f)
-        hsv[2] = if (isDark) {
-            hsv[2].coerceIn(0.58f, 0.88f)
-        } else {
-            hsv[2].coerceIn(0.30f, 0.58f)
-        }
-        return Color(AndroidColor.HSVToColor(255, hsv))
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun adaptForTheme(rawArgb: Long?, isDark: Boolean, fallback: Color): Color = fallback
 
     fun toArgbLong(color: Color): Long = color.toArgb().toLong() and 0xFFFFFFFFL
 

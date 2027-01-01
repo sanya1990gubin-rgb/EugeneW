@@ -130,28 +130,28 @@ fun LinkHoldActionMenuCard(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(130)) +
+        enter = fadeIn(EwMotion.enterTween(150)) +
             expandVertically(
                 expandFrom = Alignment.Top,
                 animationSpec = androidx.compose.animation.core.spring(
-                    dampingRatio = 0.78f,
-                    stiffness = 420f,
+                    dampingRatio = 0.74f,
+                    stiffness = 400f,
                 ),
             ) +
             scaleIn(
-                initialScale = 0.93f,
+                initialScale = 0.91f,
                 transformOrigin = TransformOrigin(0.5f, 0f),
                 animationSpec = EwMotion.SpatialSpringFloat,
             ),
-        exit = fadeOut(tween(100)) +
+        exit = fadeOut(EwMotion.exitTween(110)) +
             shrinkVertically(
                 shrinkTowards = Alignment.Top,
-                animationSpec = tween(120),
+                animationSpec = EwMotion.exitTween(130),
             ) +
             scaleOut(
-                targetScale = 0.94f,
+                targetScale = 0.92f,
                 transformOrigin = TransformOrigin(0.5f, 0f),
-                animationSpec = tween(110),
+                animationSpec = EwMotion.exitTween(120),
             ),
         modifier = modifier,
     ) {

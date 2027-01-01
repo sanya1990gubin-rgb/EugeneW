@@ -181,6 +181,26 @@ class ChromiumWebViewPool(
         }
     }
 
+    fun extractGoogleSearch(
+        tabId: String,
+        fallbackUrl: String = "",
+        onResult: (com.example.features.browser.GoogleSearchPageData?) -> Unit,
+    ) {
+        val wv = webViews[tabId]
+        if (wv == null) {
+            onResult(null)
+            return
+        }
+        val sourceUrl = wv.url?.takeIf { it.isNotBlank() } ?: fallbackUrl
+        try {
+            wv.evaluateJavascript(com.example.features.browser.GoogleSearchExtractor.EXTRACT_SERP_JS) { raw ->
+                onResult(com.example.features.browser.GoogleSearchExtractor.parseExtractedJson(raw, sourceUrl))
+            }
+        } catch (_: Exception) {
+            onResult(null)
+        }
+    }
+
     fun extractSelectionForClip(
         tabId: String,
         onResult: (text: String, sourceUrl: String) -> Unit,
@@ -414,7 +434,9 @@ class ChromiumWebViewPool(
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
 
-            defaultUserAgents[tabId] = settings.userAgentString ?: ""
+            val rawDefaultUa = settings.userAgentString ?: ""
+            val cleanMobileUa = buildCleanMobileUserAgent(rawDefaultUa)
+            defaultUserAgents[tabId] = cleanMobileUa
             desktopFlags[tabId] = isDesktop
 
             settings.apply {
@@ -430,20 +452,16 @@ class ChromiumWebViewPool(
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 cacheMode = WebSettings.LOAD_DEFAULT
                 setSupportMultipleWindows(false)
-                if (isDesktop) {
-                    userAgentString = DESKTOP_USER_AGENT
-                }
+                userAgentString = if (isDesktop) DESKTOP_USER_AGENT else cleanMobileUa
             }
             applyEffectiveSiteSettings(this, initialUrl)
             setOnScrollChangeListener { _, _, _, _, _ ->
                 notifyVisualChanged()
             }
 
-            // Record exact last tap location natively (zero JS bridge) for downloads, link peek, image clip & dot pull-refresh
+            // Record exact last tap location natively (zero JS bridge) for downloads, link peek & image clip
             var downX = 0f
             var downY = 0f
-            var lastMoveY = 0f
-            var isPullingTop = false
             @SuppressLint("ClickableViewAccessibility")
             setOnTouchListener { view, event ->
                 val wv = view as? WebView
@@ -451,34 +469,9 @@ class ChromiumWebViewPool(
                     MotionEvent.ACTION_DOWN -> {
                         downX = event.rawX
                         downY = event.rawY
-                        lastMoveY = event.rawY
-                        isPullingTop = false
                     }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dy = event.rawY - lastMoveY
-                        lastMoveY = event.rawY
-                        val totalDy = event.rawY - downY
-                        val totalDx = kotlin.math.abs(event.rawX - downX)
-                        if (currentSettings.dotPullRefreshEnabled &&
-                            wv != null &&
-                            wv.scrollY <= 0 &&
-                            totalDy > 24f &&
-                            totalDy > totalDx * 1.45f &&
-                            dy > 0f
-                        ) {
-                            isPullingTop = true
-                            pullRefreshDeltaListener?.invoke(dy)
-                        } else if (isPullingTop) {
-                            pullRefreshDeltaListener?.invoke(dy)
-                        }
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (isPullingTop) {
-                            isPullingTop = false
-                            pullRefreshReleaseListener?.invoke()
-                        } else if (event.actionMasked == MotionEvent.ACTION_UP &&
-                            hypot(event.rawX - downX, event.rawY - downY) < 28f
-                        ) {
+                    MotionEvent.ACTION_UP -> {
+                        if (hypot(event.rawX - downX, event.rawY - downY) < 28f) {
                             lastTapByTab[tabId] = TapOrigin(
                                 screenX = event.rawX,
                                 screenY = event.rawY,
@@ -1175,6 +1168,16 @@ class ChromiumWebViewPool(
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun buildCleanMobileUserAgent(rawUa: String): String {
+        if (rawUa.isBlank()) return ""
+        return rawUa
+            .replace("; wv)", ")")
+            .replace("; wv ", " ")
+            .replace("Version/4.0 ", "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
     }
 
     private fun applyDesktopMode(webView: WebView, tabId: String, enabled: Boolean, reload: Boolean) {

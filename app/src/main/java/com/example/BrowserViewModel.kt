@@ -117,17 +117,22 @@ class BrowserViewModel(
         }
     }
 
-    fun openSearch(prefillCurrentUrl: Boolean = false) {
+    fun openSearch(prefillCurrentUrl: Boolean = false, prefillOverride: String? = null) {
         _uiState.update { state ->
             val nextTutorial = if (state.tutorialStep == TutorialStep.TAP_SEARCH) {
                 TutorialStep.CLOSE_SEARCH
             } else {
                 state.tutorialStep
             }
+            val initialQuery = when {
+                prefillOverride != null -> prefillOverride
+                prefillCurrentUrl -> state.activeTab.url
+                else -> ""
+            }
             state.copy(
                 isSearchExpanded = true,
                 activeSheet = ActiveSheet.NONE,
-                searchQuery = if (prefillCurrentUrl) state.activeTab.url else "",
+                searchQuery = initialQuery,
                 tutorialStep = nextTutorial,
             )
         }

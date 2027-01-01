@@ -196,6 +196,8 @@ data class BrowserSettings(
     val edgeGesturesEnabled: Boolean = true,
     val dotPullRefreshEnabled: Boolean = true,
     val linkPeekEnabled: Boolean = true,
+    val customGoogleUiEnabled: Boolean = false,
+    val betaUnlocked: Boolean = false,
     val gyroLogoPerspectiveEnabled: Boolean = true,
     val allowSiteCamera: Boolean = false,
     val allowSiteMic: Boolean = false,

@@ -119,6 +119,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Preview
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -136,6 +137,7 @@ private enum class SettingsFolder {
     SECURITY,
     PERMISSIONS,
     UPDATES_ABOUT,
+    BETA,
 }
 
 /**
@@ -190,7 +192,10 @@ fun SettingsPanelContent(
         }
     }
 
-    LaunchedEffect(selectedFolder) {
+    LaunchedEffect(selectedFolder, settings.betaUnlocked) {
+        if (!settings.betaUnlocked && selectedFolder == SettingsFolder.BETA) {
+            selectedFolder = null
+        }
         scrollState.scrollTo(0)
     }
 
@@ -269,6 +274,7 @@ fun SettingsPanelContent(
         SettingsFolder.SECURITY -> stringResource(R.string.settings_folder_security)
         SettingsFolder.PERMISSIONS -> stringResource(R.string.settings_folder_permissions)
         SettingsFolder.UPDATES_ABOUT -> stringResource(R.string.settings_folder_updates)
+        SettingsFolder.BETA -> stringResource(R.string.settings_folder_beta)
     }
 
     Column(
@@ -449,6 +455,18 @@ fun SettingsPanelContent(
                                     selectedFolder = SettingsFolder.UPDATES_ABOUT
                                 },
                             )
+                            if (settings.betaUnlocked) {
+                                SettingsFolderCard(
+                                    icon = Icons.Rounded.Science,
+                                    title = stringResource(R.string.settings_folder_beta),
+                                    description = stringResource(R.string.settings_folder_beta_desc),
+                                    testTag = "settings_folder_beta",
+                                    onClick = {
+                                        tick()
+                                        selectedFolder = SettingsFolder.BETA
+                                    },
+                                )
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
                         }
 
@@ -587,8 +605,8 @@ fun SettingsPanelContent(
                             )
                             SettingToggleRow(
                                 icon = Icons.Rounded.Refresh,
-                                title = "Обновление сеткой точек",
-                                description = "Натяжение связей и бегущий импульс при обновлении",
+                                title = stringResource(R.string.pull_cord_refresh_title),
+                                description = stringResource(R.string.pull_cord_refresh_desc),
                                 checked = settings.dotPullRefreshEnabled,
                                 hapticsEnabled = settings.hapticsEnabled,
                                 testTag = "toggle_dot_pull_refresh",
@@ -1276,6 +1294,85 @@ fun SettingsPanelContent(
                                 },
                             )
                             Spacer(modifier = Modifier.height(6.dp))
+                        }
+
+                        SettingsFolder.BETA -> {
+                            if (settings.betaUnlocked) {
+                                SettingsSectionLabel("Интерфейс Google")
+                                SettingToggleRow(
+                                    icon = Icons.Rounded.Science,
+                                    title = "Монохром EW для Google",
+                                    description = stringResource(R.string.beta_google_ui_desc),
+                                    checked = settings.customGoogleUiEnabled,
+                                    hapticsEnabled = settings.hapticsEnabled,
+                                    testTag = "toggle_beta_google_redesign",
+                                    onCheckedChange = { enabled ->
+                                        onUpdateSettings { it.copy(customGoogleUiEnabled = enabled) }
+                                    },
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    val options = listOf(
+                                        false to "Обычный Google",
+                                        true to "Монохром EW",
+                                    )
+                                    options.forEach { (useCustom, label) ->
+                                        val selected = settings.customGoogleUiEnabled == useCustom
+                                        val bg by animateColorAsState(
+                                            targetValue = if (selected) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                                            },
+                                            animationSpec = EwMotion.enterTween(180),
+                                            label = "beta_google_ui_bg_$useCustom",
+                                        )
+                                        val fg by animateColorAsState(
+                                            targetValue = if (selected) {
+                                                MaterialTheme.colorScheme.surface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            animationSpec = EwMotion.enterTween(180),
+                                            label = "beta_google_ui_fg_$useCustom",
+                                        )
+                                        val chipInteraction = remember { MutableInteractionSource() }
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .minimumInteractiveComponentSize()
+                                                .ewPressScale(chipInteraction, pressedScale = 0.94f)
+                                                .height(48.dp)
+                                                .clip(EwShapes.Pill)
+                                                .background(bg)
+                                                .clickable(
+                                                    interactionSource = chipInteraction,
+                                                    indication = null,
+                                                    onClick = {
+                                                        tick()
+                                                        onUpdateSettings { it.copy(customGoogleUiEnabled = useCustom) }
+                                                    },
+                                                )
+                                                .testTag(if (useCustom) "google_ui_mode_custom" else "google_ui_mode_classic"),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                ),
+                                                color = fg,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
                         }
                     }
                 }

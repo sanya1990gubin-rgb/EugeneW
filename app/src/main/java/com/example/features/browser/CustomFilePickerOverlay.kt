@@ -33,7 +33,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,10 +55,12 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.blur.NaturalBlurElevation
 import com.example.core.blur.NaturalBlurSurface
+import com.example.core.motion.EwMotion
 import com.example.core.motion.ewPressScale
 import com.example.engine.WebFileChooserRequest
 import com.example.ui.theme.EwShapes
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Собственное размытое меню выбора файлов для веб-сайтов (`<input type="file">`).
@@ -73,9 +79,21 @@ fun CustomFilePickerOverlay(
     val activeRequest = request ?: return
     val view = LocalView.current
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val sheetProgress = remember(activeRequest.id) { Animatable(0f) }
     val rowBottomProgress = remember(activeRequest.id) { Animatable(0f) }
     val rowTopProgress = remember(activeRequest.id) { Animatable(0f) }
+    var isClosing by remember(activeRequest.id) { mutableStateOf(false) }
+
+    val animateCloseThen: (() -> Unit) -> Unit = { action ->
+        if (!isClosing) {
+            isClosing = true
+            scope.launch {
+                sheetProgress.animateTo(0f, EwMotion.exitTween(140))
+                action()
+            }
+        }
+    }
 
     LaunchedEffect(activeRequest.id) {
         sheetProgress.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 340f))
@@ -90,7 +108,7 @@ fun CustomFilePickerOverlay(
     }
 
     BackHandler(enabled = true) {
-        onCancel()
+        animateCloseThen(onCancel)
     }
 
     val tick = {
@@ -106,7 +124,7 @@ fun CustomFilePickerOverlay(
                 indication = null,
                 onClick = {
                     tick()
-                    onCancel()
+                    animateCloseThen(onCancel)
                 },
             )
             .navigationBarsPadding()
@@ -167,7 +185,7 @@ fun CustomFilePickerOverlay(
                     IconButton(
                         onClick = {
                             tick()
-                            onCancel()
+                            animateCloseThen(onCancel)
                         },
                         interactionSource = closeInteraction,
                         modifier = Modifier
@@ -192,7 +210,7 @@ fun CustomFilePickerOverlay(
                     testTag = "file_picker_media_option",
                     onClick = {
                         tick()
-                        onPickMedia(activeRequest)
+                        animateCloseThen { onPickMedia(activeRequest) }
                     },
                 )
 
@@ -205,7 +223,7 @@ fun CustomFilePickerOverlay(
                     testTag = "file_picker_docs_option",
                     onClick = {
                         tick()
-                        onPickDocuments(activeRequest)
+                        animateCloseThen { onPickDocuments(activeRequest) }
                     },
                 )
 
@@ -224,7 +242,7 @@ fun CustomFilePickerOverlay(
                             indication = null,
                             onClick = {
                                 tick()
-                                onCancel()
+                                animateCloseThen(onCancel)
                             },
                         )
                         .testTag("file_picker_cancel_button"),
